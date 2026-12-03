@@ -38,8 +38,8 @@ python main.py                               # interactive loader (train / load 
       `resolve_room` (fuzzy-ish id/label match), `compute_area`, `find_path`, `check_egress`
       (explicit exits, leaf-node fallback flagged `provisional_exits`).
 - [x] **Graph store** (`app/skg/store.py`) — in-memory `blueprint_id -> SKG`.
-- [x] **Floorplan → SKG bridge** (`app/skg/from_floorplan.py`) — rooms become nodes,
-      adjacency by proximity (**placeholder**: no real door detection yet).
+- [x] **Floorplan → SKG bridge** (`app/skg/from_floorplan.py`) — rooms become nodes; detected
+      doors become edges, with proximity as the fallback for rooms no door reaches.
 - [x] **Query layer end-to-end** (`POST /api/query/`) — text → translator → deterministic SKG
       dispatch. No longer a 501 stub; 404 (no graph) / 422 (unparseable, unknown room,
       no path) behave correctly.
@@ -117,14 +117,22 @@ python main.py                               # interactive loader (train / load 
 ### Phase 3 — Rooms and real adjacency  ← blocks queries on real files
 - [x] **First-cut rooms for raster** — enclosed background regions, area-filtered, `inferred=True`.
       (DXF files with no room layer still yield 0 rooms — see Known gaps.)
+- [x] **Raster ingestion wired into the API** — `?engine=auto|yolo|opencv`; `auto` uses the
+      fine-tuned checkpoint when present and silently degrades to OpenCV if the model fails
+      on an unusual drawing (`?conf=` tunes the threshold).
 - [ ] Shapely `polygonize` + wall-network faces to replace the enclosed-region heuristic
-      (open doorways currently merge adjacent rooms).
+      (OpenCV engine only — the YOLO engine gets rooms from the floor mask).
 - [ ] PaddleOCR labels assigned by point-in-polygon; auto-name the unlabelled ones.
-- [ ] Replace proximity adjacency with **door-gap detection** (the current 0.3 m guess).
+- [x] **Door-verified adjacency** — detected `Opening`s connect the rooms they touch
+      (`app/skg/from_floorplan.py`); rooms no door reaches still fall back to proximity.
 
 ### Phase 4 — Openings, floors, ceilings in 3D
-- [ ] `Opening` schema type (position, width, door/window, owning wall).
-- [ ] Detect doors/windows from gaps + swing arcs.
+- [x] `Opening` schema type (kind, gap segment, width, owning wall, confidence)
+      in `app/models.py`; `NormalizedFloorplan.openings`.
+- [x] **Doors/windows detected** — `app/cv/yolo_floorplan.py` takes the model's door/window
+      masks and snaps each to the pair of wall-skeleton endpoints that span the gap, so a
+      drawn swing arc doesn't drag the segment into the room. Openings carry `wall_index`
+      and `width_m`; `/confirm` now builds graph edges from doors instead of proximity.
 - [ ] Cut openings with `manifold3d` booleans; optional ceiling.
 
 ### Phase 5 — Human verification UI
@@ -182,12 +190,16 @@ python main.py                               # interactive loader (train / load 
       (enclosed regions), but DXF still relies on the walls→polygonize inference; Phase 3.
 - [ ] **Scale is uncalibrated on DXF** — one test DXF parsed to a ~1 m footprint. Raster plans
       get a wall-thickness estimate + warning; Phase 2's two-click calibration is still missing.
-- [ ] **Adjacency is a guess** — rooms within 0.3 m are assumed connected; no door data.
+- [ ] **Adjacency falls back to proximity** — with the YOLO engine, edges come from detected
+      doors; DXF files and rooms where no door was detected still use the 0.3 m proximity rule.
 - [ ] **Egress exits are provisional** — leaf rooms stand in unless exits are explicitly marked;
       results are labelled `provisional_exits: true`.
-- [ ] **Perception model drift** — pretrained segmenter was trained on Nordic residential CAD;
-      US-style scans misread (door count high, wall count low).
-- [ ] **CPU-only throughput** — segmentation ~7 s/image; fine one-at-a-time, not for batch.
+- [ ] **Perception model drift** — the YOLO checkpoint was trained on CubiCasa5K; plans unlike
+      that dataset score worse than the OpenCV path (use `?engine=opencv`).
+- [ ] **Openings are not cut in 3D yet** — the `Opening` data exists; the GLB still has solid
+      walls (Phase 4 `manifold3d` step).
+- [ ] **CPU-only throughput** — YOLO ~1.2 s/plan, OpenCV ~0.12 s/plan; fine one-at-a-time,
+      not for batch.
 - [ ] **No auth, open CORS, in-memory storage** — local-network demo only, never expose publicly.
 - [x] **`fitz` (PyMuPDF) installed** — PDF pages rasterise at ~200 DPI in `app/cv/raster.py`;
       added to `requirements.txt`.

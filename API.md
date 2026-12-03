@@ -38,15 +38,27 @@ These Pydantic shapes appear across endpoints (`app/models.py`).
 | `area_m2` | float | polygon area in m² |
 | `inferred` | bool | true if derived from wall loops rather than a dedicated rooms layer |
 
+### `Opening`
+A door or window: the segment across the gap in a wall (metres, y-up). Produced by the
+YOLO engine; empty for DXF and the OpenCV engine.
+| Field | Type | Notes |
+|---|---|---|
+| `kind` | `"door" \| "window"` | |
+| `start`, `end` | `Point` | the two wall ends the opening spans (the gap), not the door leaf |
+| `width_m` | float | segment length, i.e. the clear opening width |
+| `wall_index` | int \| null | index into `walls` when the opening is close to a detected wall |
+| `confidence` | float | model score (1.0 for non-ML parsers) |
+
 ### `NormalizedFloorplan`
 The single intermediate representation every parser converges to.
 | Field | Type | Notes |
 |---|---|---|
-| `source_format` | string | e.g. `"dxf"`, `"sample"` |
+| `source_format` | string | e.g. `"dxf"`, `"raster"`, `"sample"` |
 | `units` | string | always `"m"` after normalisation |
 | `bounds` | `[minx, miny, maxx, maxy]` | 4-tuple, metres |
 | `walls` | `Wall[]` | |
 | `rooms` | `Room[]` | may be empty (rooms not yet inferred — see Phase 3) |
+| `openings` | `Opening[]` | doors/windows; empty unless the YOLO engine ran |
 | `warnings` | `string[]` | parser caveats |
 
 ---
@@ -70,7 +82,14 @@ Liveness check.
 Upload a blueprint file, parse it into a `NormalizedFloorplan`, and store it as a draft.
 
 - **Input:** `multipart/form-data`
-  - `file` (required) — the blueprint file. **Currently only `.dxf` is accepted.** Raster/PDF is planned (Phase 1) and will be auto-detected by extension.
+  - `file` (required) — `.dxf`, or a raster `.png .jpg .jpeg .bmp .tif .tiff .webp .pdf`
+    (PDF is rasterised at ~200 DPI, first page only).
+- **Query params (raster only):**
+  | Param | Default | Notes |
+  |---|---|---|
+  | `pixels_per_meter` | uncalibrated | real-world scale; omit to estimate from wall thickness (flagged in `warnings`) |
+  | `engine` | `auto` | `auto` = YOLO when a checkpoint exists, else OpenCV · `yolo` = force the model (walls + rooms + doors + windows) · `opencv` = force pure geometry (walls + enclosed regions) |
+  | `conf` | `0.25` | YOLO detection confidence (0.05–0.95) |
 - **Output (200):** `BlueprintSummary`
   ```json
   {
@@ -82,8 +101,12 @@ Upload a blueprint file, parse it into a `NormalizedFloorplan`, and store it as 
   ```
   `status` is one of `"processing" | "draft_ready" | "confirmed"`.
 - **Errors:**
-  - **415** — unsupported file type (anything not `.dxf` today).
-  - **422** — file parsed but no walls/rooms found, or malformed DXF.
+  - **415** — unsupported file type.
+  - **422** — file parsed but no walls/rooms found, malformed DXF, `engine=yolo` with no
+    usable checkpoint, or an unknown `engine` value.
+
+`engine=auto` falls back to OpenCV (and logs why) if the model raises on an unusual drawing;
+`engine=yolo` surfaces the error instead.
 
 ### `GET /api/blueprints/{blueprint_id}`
 Fetch the current state/summary of a stored blueprint.
@@ -128,10 +151,10 @@ directly onto the source image. Uses PaddleOCR (lite), loaded once per process.
 - **Errors:**
   - **415** — file is not a raster image (e.g. a `.dxf`).
 
-> **Note:** `POST /api/blueprints/upload` remains DXF-only for now; use this endpoint
-> directly for raster OCR until Phase 1 wires raster ingestion into upload.
-
-> **Planned (Phase 5):** a verification endpoint that accepts *edits* before confirm — e.g. `PATCH /api/blueprints/{id}` to rename/delete rooms, correct door links, and set `north_offset_deg` — plus an `openings` collection. The current `/confirm` builds the graph from the floorplan as-is (adjacency is proximity-based, not door-verified).
+> **Planned (Phase 5):** a verification endpoint that accepts *edits* before confirm — e.g.
+> `PATCH /api/blueprints/{id}` to rename/delete rooms, correct door links, and set
+> `north_offset_deg`. `/confirm` builds the graph from the floorplan as-is: detected doors
+> become edges; rooms that no detected door reaches fall back to polygon proximity.
 
 ---
 

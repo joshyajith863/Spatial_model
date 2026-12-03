@@ -28,12 +28,28 @@ class Room(BaseModel):
     inferred: bool = False  # True if derived from walls, not read from a rooms layer
 
 
+class Opening(BaseModel):
+    """A door or window: the line across the gap in a wall (metres, y-up).
+
+    `wall_index` points into `NormalizedFloorplan.walls` when the opening could
+    be matched to a detected wall; Phase 4 uses this to cut booleans in 3D.
+    """
+
+    kind: Literal["door", "window"]
+    start: Point
+    end: Point
+    width_m: float
+    wall_index: int | None = None
+    confidence: float = 1.0
+
+
 class NormalizedFloorplan(BaseModel):
     source_format: str
     units: str = "m"  # all coordinates normalised to metres
     bounds: tuple[float, float, float, float]  # minx, miny, maxx, maxy
     walls: list[Wall]
     rooms: list[Room]
+    openings: list[Opening] = []  # doors/windows; empty for DXF and OpenCV raster
     warnings: list[str] = []
 
 

@@ -97,9 +97,9 @@ This unblocks queries on real files — right now `rooms` is empty.
 
 ## Phase 4: Openings, floors, and ceilings in 3D (3–4 days)
 
-- [ ] Extend the schema with an `Opening` type (position, width, door/window, owning wall).
-- [ ] Detect doors/windows from gaps + simple symbols (door-swing arcs); add YOLO (Phase 7)
-      only if this isn't enough.
+- [x] Extend the schema with an `Opening` type (position, width, door/window, owning wall).
+- [x] Detect doors/windows — YOLO mask + wall-gap snap (`app/cv/yolo_floorplan.py`); no need
+      for hand-written arc fitting.
 - [ ] Cut openings with `manifold3d` booleans; add floor slabs from room polygons; make the
       ceiling optional.
 

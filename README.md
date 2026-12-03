@@ -88,8 +88,8 @@ Real-world units are recovered via a fallback chain:
 ## Status
 
 The reasoning core (SKG geometry), the 3D/WebXR pipeline, and the query layer are built and
-verified; the raster-perception layer is still being wired up. Contributions and issue reports
-welcome.
+verified; raster perception now runs a fine-tuned YOLO11-seg model (walls, rooms, doors,
+windows) with an OpenCV fallback. Contributions and issue reports welcome.
 
 > **Full checklist:** [`STATUS.md`](STATUS.md) — what's done vs. what's left, phase by phase
 > (backed by the plan in [`WORKPLAN.md`](WORKPLAN.md)).
@@ -107,23 +107,30 @@ welcome.
   `POST /api/mesh/to-glb` + `GET /api/mesh/sample/glb` serve it; `app/static/viewer.html`
   renders it with orbit (desktop) and tap-to-teleport (VR). Verified end-to-end with both the
   sample and a real DXF.
-- **Perception (CPU-only)** — `app/cv/segmenter.py` runs a CubiCasa5K-trained
-  ResNet34-UNet (MIT, `Yytsi/floorplan-to-3d-walls`) for walls/doors/windows/floor with no
-  GPU (~7 s/image on CPU after a one-time ~44 s model load).
+- **Perception (CPU-only)** — two engines behind one endpoint:
+  - `app/cv/yolo_floorplan.py` — fine-tuned **YOLO11n-seg** (trained in this repo, 39 epochs on
+    CubiCasa5K): walls as centrelines, rooms from floor-minus-walls/doors, and **doors/windows
+    as `Opening` segments matched to their wall**. Mask IoU on the 748-image validation split:
+    floor 0.864, wall 0.586, door 0.737, window 0.724 (mean 0.728).
+  - `app/cv/raster.py` — pure OpenCV, no checkpoint needed (wall IoU 0.430); used when no
+    model is present or with `?engine=opencv`.
 - **`/docs`** — Swagger UI served from local assets, so it renders on networks that block CDNs.
 
 ### Known gaps / risks
 - **Rooms are empty on real files.** The DXF parser infers rooms from wall loops, but test
-  files with no room-boundary layer yield 0 rooms. Fix is Phase 3 (polygonize the wall
-  network + OCR labels) in `WORKPLAN.md`.
+  files with no room-boundary layer yield 0 rooms. Raster uploads do get rooms (both engines).
 - **Scale is uncalibrated.** One test DXF parses to a ~1 m footprint — units/scale are wrong
-  for some inputs. Fix is Phase 2 (manual two-point calibration + a safe default).
+  for some inputs. Raster uploads accept `?pixels_per_meter=`; otherwise it is estimated and
+  flagged in `warnings`.
 - **Query translation is regex-only by default.** `POST /api/query/` works end-to-end, but
   the Ollama path (`USE_LLM=1`) is untested on this machine and room matching has no fuzzy
   fallback yet — Phase 6 in `WORKPLAN.md`.
-- **Model drift.** The pretrained segmenter was trained on Nordic residential CAD; US-style
-  scans misread (door count high, wall count low). Tune thresholds or fine-tune (Phase 7).
-- **CPU-only throughput.** Segmentation ~7 s/image — fine one-at-a-time, not for batch.
+- **Model domain.** The YOLO checkpoint was trained on CubiCasa5K; plans unlike that dataset
+  (hand sketches, heavy hatching) score worse than the OpenCV path — use `?engine=opencv`.
+- **Windows/doors are detected but not cut yet.** `Opening` data exists on the floorplan and in
+  the graph; GLB walls are still solid (Phase 4 `manifold3d` step).
+- **CPU-only throughput.** YOLO ~1.2 s/plan and OpenCV ~0.12 s/plan on this laptop — fine
+  one-at-a-time, not for batch.
 
 ### Measured environment
 Python 3.12.10, Windows, Intel Iris Xe (no CUDA); torch 2.14.1+cpu, torchvision 0.29.1+cpu,
@@ -154,6 +161,17 @@ python main.py inspect                           # epoch/metrics of every checkp
 `python main.py inspect path/to/best.pt` reads the checkpoint itself (epoch, run dir,
 validation metrics), which is how you tell a 39-epoch `best.pt` from a stale copy before
 trusting it.
+
+Raster uploads pick their engine automatically — the trained checkpoint when one is present,
+OpenCV otherwise:
+
+```bash
+curl -F "file=@plan.png" \
+  "http://localhost:8000/api/blueprints/upload?engine=yolo&pixels_per_meter=60"
+```
+
+`engine=auto|yolo|opencv`, `conf=0.25`; the response's `floorplan.openings` carries the
+detected doors/windows (kind, width, owning wall).
 
 If `python` points at the system interpreter, use the venv explicitly:
 `.\venv\Scripts\python.exe main.py`.

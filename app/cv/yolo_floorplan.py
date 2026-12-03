@@ -1,0 +1,499 @@
+"""
+Raster blueprint ingestion with the fine-tuned YOLO11-seg checkpoint.
+
+The OpenCV path (`app.cv.raster`) asks "which ink is thick enough to be a wall?".
+This path asks the trained model instead, which also knows doors and windows:
+
+    load_raster()          image (or PDF page @ ~200 DPI) -> RGB array
+    predict()              one YOLO11-seg pass: floor / wall / door / window masks
+    wall centrelines       mask union -> skeleton -> polyline walk (reuses raster.py)
+    rooms                  floor mask minus walls and doors -> components -> polygons
+    openings               door/window masks -> min-area-rect long axis -> segment
+
+Scale is handled exactly like the OpenCV path: `pixels_per_meter` from the
+caller (Phase 2 two-point calibration), else estimated from median wall
+thickness assuming `assumed_wall_m`, and flagged in `warnings`.
+
+Coordinates use the same convention as every other parser: metres, y-up,
+`y_plan = (height - y_px) / ppm`.
+
+Why subtract doors from the floor mask: rooms merge through an open doorway
+otherwise. Door masks sit across the gap, so using them as a barrier splits
+adjacent rooms — the OpenCV path cannot do this at all.
+
+Model domain: the checkpoint was trained on CubiCasa5K. Plans that look nothing
+like that dataset (hand sketches, heavy hatching, non-residential line work)
+will score worse than the OpenCV fallback; `?engine=opencv` exists for that.
+"""
+from __future__ import annotations
+
+import math
+import os
+import threading
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from app.cv import raster
+from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Class order matches the CubiCasa5K -> YOLO conversion (scripts/convert_cubicasa_yolo.py).
+CLASS_BY_INDEX = {0: "floor", 1: "wall", 2: "door", 3: "window"}
+CLASSES = ("floor", "wall", "door", "window")
+
+DEFAULT_CONF = 0.25
+DEFAULT_IMGSZ = 640          # training resolution of the current checkpoint
+DOOR_BARRIER_FRAC = 0.004    # dilate door masks by this * min(h, w) before splitting rooms
+MIN_SEGMENT_FRAC = 0.005     # drop skeleton fragments shorter than this * max(h, w)
+OPENING_MERGE_M = 0.35       # two door/window detections closer than this are one opening
+WALL_MATCH_M = 0.50          # an opening this close to a wall segment "owns" it
+MIN_OPENING_M = 0.20         # ignore slivers (mask noise, not a real door)
+
+_MODELS: dict[tuple[str, str], object] = {}
+# Ultralytics predictors keep per-run state, so one model instance must not run
+# two predictions at once (FastAPI may serve uploads concurrently).
+_PREDICT_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint discovery / loading
+# ---------------------------------------------------------------------------
+def resolve_weights(weights: str | Path | None = None) -> Path:
+    """Find a YOLO checkpoint: explicit path, $SPATIAL_YOLO_WEIGHTS, else newest."""
+    if weights is not None:
+        path = Path(weights)
+        if not path.is_absolute():
+            path = ROOT / path
+        if not path.exists():
+            raise FileNotFoundError(f"YOLO weights not found: {path}")
+        return path
+
+    env = os.environ.get("SPATIAL_YOLO_WEIGHTS")
+    if env:
+        return resolve_weights(env)
+
+    roots = [r for r in (ROOT / "runs", ROOT / "weights") if r.exists()]
+    candidates = [p for root in roots for p in root.rglob("*.pt") if p.is_file()]
+    if not candidates:
+        raise FileNotFoundError(
+            "No YOLO checkpoint found under runs/ or weights/. Train one with "
+            "`python main.py train`, or set SPATIAL_YOLO_WEIGHTS=/path/to/best.pt"
+        )
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def yolo_available(weights: str | Path | None = None) -> bool:
+    """True when ultralytics is importable *and* a checkpoint exists."""
+    try:
+        import ultralytics  # noqa: F401
+    except ImportError:
+        return False
+    try:
+        resolve_weights(weights)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _resolve_device(device: str) -> str:
+    if device and device != "auto":
+        return device
+    try:
+        import torch
+
+        return "0" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"
+
+
+def _load_model(weights: Path, device: str):
+    """One model instance per (checkpoint, device): loading is ~1 s, inferring isn't."""
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:  # pragma: no cover - depends on the environment
+        raise RuntimeError("YOLO ingestion needs ultralytics: pip install ultralytics") from exc
+
+    key = (str(weights), device)
+    model = _MODELS.get(key)
+    if model is None:
+        model = YOLO(str(weights))
+        _MODELS[key] = model
+    return model
+
+
+# ---------------------------------------------------------------------------
+# Mask helpers
+# ---------------------------------------------------------------------------
+def masks_by_class(result, shape: tuple[int, int]) -> dict[str, np.ndarray]:
+    """Union the predicted masks per class into one binary uint8 mask each."""
+    h, w = shape
+    out = {name: np.zeros((h, w), np.uint8) for name in CLASSES}
+    if result.masks is None or result.boxes is None or len(result.boxes) == 0:
+        return out
+
+    data = result.masks.data.cpu().numpy()
+    classes = result.boxes.cls.cpu().numpy().astype(int)
+    for mask, cls in zip(data, classes):
+        name = CLASS_BY_INDEX.get(int(cls))
+        if name is None:
+            continue
+        binary = (mask > 0.5).astype(np.uint8)
+        if binary.shape != (h, w):
+            binary = cv2.resize(binary, (w, h), interpolation=cv2.INTER_NEAREST)
+        out[name] = cv2.bitwise_or(out[name], binary * 255)
+    return out
+
+
+def opening_segment(polygon: np.ndarray) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Collapse a door/window mask polygon to the segment across the opening.
+
+    Uses the long axis of `minAreaRect`: a door leaf or a window is a long thin
+    shape, and the wall opening is its long side. A pure swing arc is roughly
+    square, in which case the long axis is still the better guess than a
+    centroid.
+    """
+    pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+    if len(pts) < 3:
+        return None
+    (cx, cy), (w, h), angle = cv2.minAreaRect(pts)
+    if max(w, h) < 2.0:
+        return None
+
+    radians = math.radians(angle)
+    ux, uy = math.cos(radians), math.sin(radians)
+    if h > w:  # long axis is the other side of the rotated rect
+        ux, uy = -uy, ux
+        half = h / 2.0
+    else:
+        half = w / 2.0
+
+    return (
+        (cx - ux * half, cy - uy * half),
+        (cx + ux * half, cy + uy * half),
+    )
+
+
+def _component_polygons(free: np.ndarray, min_area_px: int) -> list[np.ndarray]:
+    """Polygons of the connected components of `free`, dropping blobs that touch
+    the image border (outside the building) or that are too small to be a room."""
+    h, w = free.shape
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(free, connectivity=4)
+    polygons: list[np.ndarray] = []
+
+    for label in range(1, n):
+        area = int(stats[label, cv2.CC_STAT_AREA])
+        if area < min_area_px:
+            continue
+        x = int(stats[label, cv2.CC_STAT_LEFT])
+        y = int(stats[label, cv2.CC_STAT_TOP])
+        bw = int(stats[label, cv2.CC_STAT_WIDTH])
+        bh = int(stats[label, cv2.CC_STAT_HEIGHT])
+        if x == 0 or y == 0 or x + bw >= w or y + bh >= h:
+            continue  # leaked outside the outer wall
+
+        component = (labels == label).astype(np.uint8) * 255
+        contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            continue
+        ring = cv2.approxPolyDP(max(contours, key=cv2.contourArea), 2.0, closed=True)
+        ring = ring.reshape(-1, 2)
+        if len(ring) >= 3:
+            polygons.append(ring.astype(np.float32))
+    return polygons
+
+
+def _point_segment_distance(px: float, py: float, ax: float, ay: float,
+                            bx: float, by: float) -> float:
+    dx, dy = bx - ax, by - ay
+    if dx == 0 and dy == 0:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _wall_gap_segment(
+    door_mask: np.ndarray,
+    endpoints: list[tuple[float, float]],
+    ppm: float,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Opening = the pair of wall endpoints that span this door/window mask.
+
+    A door drawn with its swing arc makes `minAreaRect` useless (the arc is a
+    quarter circle, so its longest axis points into the room). The wall itself
+    is the better witness: the mask sits in a gap, and the walker in raster.py
+    leaves an endpoint on each side of that gap. Accept a pair only when both
+    ends are outside the mask and the midpoint is inside it.
+    """
+    h, w = door_mask.shape
+    ys, xs = np.nonzero(door_mask)
+    if xs.size == 0:
+        return None
+
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    margin = max(12, int(0.5 * max(x1 - x0, y1 - y0)))
+    nearby = [
+        (x, y) for x, y in endpoints
+        if x0 - margin <= x <= x1 + margin and y0 - margin <= y <= y1 + margin
+    ]
+    if len(nearby) < 2:
+        return None
+
+    distance = cv2.distanceTransform(cv2.bitwise_not(door_mask), cv2.DIST_L2, 5)
+
+    def out_of_mask(x: float, y: float) -> bool:
+        return distance[_clamp(y, h), _clamp(x, w)] > 3.0
+
+    best: tuple[float, tuple[float, float], tuple[float, float]] | None = None
+    for i, a in enumerate(nearby):
+        for b in nearby[i + 1:]:
+            length = math.hypot(b[0] - a[0], b[1] - a[1])
+            if not (0.3 * ppm <= length <= 3.0 * ppm):
+                continue
+            mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+            if distance[_clamp(my, h), _clamp(mx, w)] > 3.0:
+                continue  # gap does not run through this door
+            if not (out_of_mask(*a) and out_of_mask(*b)):
+                continue  # both ends must start in the wall, not inside the mask
+            if best is None or length < best[0]:
+                best = (length, a, b)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def _clamp(value: float, size: int) -> int:
+    return max(0, min(size - 1, int(round(value))))
+
+
+# ---------------------------------------------------------------------------
+# Assembly
+# ---------------------------------------------------------------------------
+def parse_raster_yolo(
+    path: str | Path,
+    weights: str | Path | None = None,
+    pixels_per_meter: float | None = None,
+    assumed_wall_m: float = raster.DEFAULT_ASSUMED_WALL_M,
+    conf: float = DEFAULT_CONF,
+    imgsz: int = DEFAULT_IMGSZ,
+    device: str = "auto",
+    min_room_area_m2: float = 1.0,
+    dpi: int = 200,
+) -> NormalizedFloorplan:
+    """Raster blueprint -> NormalizedFloorplan (walls, rooms, doors, windows)."""
+    if pixels_per_meter is not None and pixels_per_meter <= 0:
+        raise ValueError("pixels_per_meter must be positive")
+
+    rgb = raster.load_raster(path, dpi=dpi)
+    h, w = rgb.shape[:2]
+    weights_path = resolve_weights(weights)
+    model = _load_model(weights_path, _resolve_device(device))
+
+    # Ultralytics treats numpy input as BGR (it flips channels internally).
+    with _PREDICT_LOCK:
+        result = model.predict(
+            cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
+            imgsz=int(imgsz), conf=float(conf), retina_masks=True, verbose=False,
+        )[0]
+    masks = masks_by_class(result, (h, w))
+
+    wall_mask = masks["wall"]
+    if not wall_mask.any():
+        raise ValueError(
+            "YOLO found no walls in this image — is it a floor plan? "
+            "Try ?engine=opencv or lower conf."
+        )
+
+    segments, skeleton = raster.mask_to_segments(
+        wall_mask, min_len_px=max(12.0, MIN_SEGMENT_FRAC * max(h, w)),
+    )
+    if not segments:
+        raise ValueError("YOLO walls detected but no centrelines could be extracted.")
+
+    # --- scale ------------------------------------------------------------
+    warnings: list[str] = []
+    thickness_px = 0.0
+    distance = cv2.distanceTransform((wall_mask > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    samples = distance[skeleton > 0]
+    if samples.size:
+        thickness_px = 2.0 * float(np.median(samples))
+
+    ppm = pixels_per_meter
+    if ppm is None:
+        ppm = thickness_px / assumed_wall_m if thickness_px > 0 else 50.0
+        ppm = float(min(max(ppm, 5.0), 1000.0))
+        warnings.append(
+            f"Scale uncalibrated: estimated {ppm:.1f} px/m from median wall thickness "
+            f"(assumed {assumed_wall_m:.2f} m). Provide pixels_per_meter to override."
+        )
+
+    def to_plan(x_px: float, y_px: float) -> tuple[float, float]:
+        return (x_px / ppm, (h - y_px) / ppm)
+
+    walls = []
+    for a, b in segments:
+        ax, ay = to_plan(*a)
+        bx, by = to_plan(*b)
+        walls.append(Wall(start=Point(x=ax, y=ay), end=Point(x=bx, y=by)))
+
+    # --- rooms ------------------------------------------------------------
+    barriers = wall_mask.copy()
+    if masks["door"].any():
+        radius = max(3, int(DOOR_BARRIER_FRAC * min(h, w)))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+        barriers = cv2.bitwise_or(barriers, cv2.dilate(masks["door"], kernel))
+
+    floor = masks["floor"] if masks["floor"].any() else np.full((h, w), 255, np.uint8)
+    free = cv2.bitwise_and(floor, cv2.bitwise_not(barriers))
+
+    rooms: list[Room] = []
+    min_area_px = max(400, int(min_room_area_m2 * ppm * ppm))
+    for i, ring in enumerate(_component_polygons(free, min_area_px)):
+        pts = []
+        for x, y in ring:
+            px, py = to_plan(float(x), float(y))
+            pts.append(Point(x=px, y=py))
+        area_m2 = raster._polygon_area_m2(pts)
+        if area_m2 <= 0:
+            continue
+        rooms.append(Room(
+            id=f"room_{i}", label=None, polygon=pts,
+            area_m2=round(area_m2, 3), inferred=True,
+        ))
+
+    # --- openings ---------------------------------------------------------
+    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments)
+
+    # Attach each opening to the nearest wall (Phase 4 cuts there in 3D).
+    unmatched = 0
+    for opening in openings:
+        mx = (opening.start.x + opening.end.x) / 2.0
+        my = (opening.start.y + opening.end.y) / 2.0
+        best, best_d = None, WALL_MATCH_M
+        for index, wall in enumerate(walls):
+            d = min(
+                _point_segment_distance(mx, my, wall.start.x, wall.start.y,
+                                        wall.end.x, wall.end.y),
+                _point_segment_distance(opening.start.x, opening.start.y,
+                                        wall.start.x, wall.start.y,
+                                        wall.end.x, wall.end.y),
+                _point_segment_distance(opening.end.x, opening.end.y,
+                                        wall.start.x, wall.start.y,
+                                        wall.end.x, wall.end.y),
+            )
+            if d <= best_d:
+                best, best_d = index, d
+        if best is None:
+            unmatched += 1
+        else:
+            opening.wall_index = best
+
+    # --- warnings / bounds ------------------------------------------------
+    doors = sum(1 for o in openings if o.kind == "door")
+    windows = len(openings) - doors
+    warnings.insert(0, (
+        f"YOLO11-seg ingestion ({weights_path.name}, conf={conf}): "
+        f"{len(walls)} wall segments, {len(rooms)} rooms, {doors} doors, {windows} windows. "
+        "Model trained on CubiCasa5K; unusual drawing styles will score worse than OpenCV."
+    ))
+    if not rooms:
+        warnings.append(
+            "No rooms: the model found no floor mask and the wall/door barriers "
+            "enclose no region. Rooms fall back to none; queries will be empty."
+        )
+    if not doors:
+        warnings.append("No doors detected — adjacency falls back to room proximity.")
+    if unmatched:
+        warnings.append(f"{unmatched} opening(s) were not close to any wall (wall_index=None).")
+
+    xs = [p.x for wall in walls for p in (wall.start, wall.end)]
+    ys = [p.y for wall in walls for p in (wall.start, wall.end)]
+    for room in rooms:
+        xs += [p.x for p in room.polygon]
+        ys += [p.y for p in room.polygon]
+    for opening in openings:
+        xs += [opening.start.x, opening.end.x]
+        ys += [opening.start.y, opening.end.y]
+    if not xs:
+        raise ValueError("Floor plan produced no geometry.")
+
+    return NormalizedFloorplan(
+        source_format="raster",
+        units="m",
+        bounds=(min(xs), min(ys), max(xs), max(ys)),
+        walls=walls,
+        rooms=rooms,
+        openings=openings,
+        warnings=warnings,
+    )
+
+
+def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
+                          segments) -> list[Opening]:
+    """Door/window masks -> deduplicated Opening segments in plan coordinates."""
+    if result.masks is None or result.boxes is None or len(result.boxes) == 0:
+        return []
+
+    img_h, img_w = wall_mask.shape
+    endpoints: list[tuple[float, float]] = []
+    seen: set[tuple[float, float]] = set()
+    for a, b in segments:
+        for point in (a, b):
+            key = (round(float(point[0]), 1), round(float(point[1]), 1))
+            if key not in seen:
+                seen.add(key)
+                endpoints.append((float(point[0]), float(point[1])))
+
+    polygons = result.masks.xy
+    classes = result.boxes.cls.cpu().numpy().astype(int)
+    confidences = result.boxes.conf.cpu().numpy()
+
+    openings: list[Opening] = []
+    for polygon, cls, score in zip(polygons, classes, confidences):
+        kind = CLASS_BY_INDEX.get(int(cls))
+        if kind not in ("door", "window"):
+            continue
+
+        # Prefer the wall-gap witness; fall back to the mask's own long axis.
+        mask = np.zeros((img_h, img_w), np.uint8)
+        cv2.fillPoly(mask, [np.round(np.asarray(polygon)).astype(np.int32)], 255)
+        segment = _wall_gap_segment(mask, endpoints, ppm) if endpoints else None
+        if segment is None:
+            segment = opening_segment(polygon)
+        if segment is None:
+            continue
+
+        (ax, ay), (bx, by) = segment
+        px1, py1 = to_plan(ax, ay)
+        px2, py2 = to_plan(bx, by)
+        start = Point(x=px1, y=py1)
+        end = Point(x=px2, y=py2)
+        length_m = math.hypot(end.x - start.x, end.y - start.y)
+        if length_m < MIN_OPENING_M:
+            continue
+
+        candidate = Opening(kind=kind, start=start, end=end,
+                            width_m=round(length_m, 3), confidence=round(float(score), 4))
+
+        # A door often comes back twice (leaf + arc); keep the more confident one.
+        midpoint = ((start.x + end.x) / 2.0, (start.y + end.y) / 2.0)
+        duplicate = None
+        for existing in openings:
+            if existing.kind != kind:
+                continue
+            ex_mid = ((existing.start.x + existing.end.x) / 2.0,
+                      (existing.start.y + existing.end.y) / 2.0)
+            if math.hypot(midpoint[0] - ex_mid[0], midpoint[1] - ex_mid[1]) < OPENING_MERGE_M:
+                duplicate = existing
+                break
+        if duplicate is None:
+            openings.append(candidate)
+        elif candidate.confidence > duplicate.confidence:
+            duplicate.start, duplicate.end = candidate.start, candidate.end
+            duplicate.width_m, duplicate.confidence = candidate.width_m, candidate.confidence
+
+    return openings

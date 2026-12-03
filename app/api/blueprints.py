@@ -9,12 +9,14 @@ Flow:
 
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query
 from pydantic import BaseModel
 
 from app.cv.pipeline import read_text
 from app.cv.raster import parse_raster
+from app.cv.yolo_floorplan import parse_raster_yolo, yolo_available
 from app.models import NormalizedFloorplan
 from app.parsers.dxf_parser import parse_dxf
 from app.skg import store
@@ -30,6 +32,8 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 RASTER_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".pdf"}
 SUPPORTED_EXTS = RASTER_EXTS | {".dxf"}
 
+Engine = Literal["auto", "yolo", "opencv"]
+
 # In-memory store for the demo. Fine for a local single-session presentation;
 # swap for sqlite if you need persistence across restarts.
 BLUEPRINTS: dict[str, dict] = {}
@@ -42,6 +46,26 @@ class BlueprintSummary(BaseModel):
     floorplan: NormalizedFloorplan | None = None
 
 
+def _parse_raster_plan(path: str, pixels_per_meter: float | None,
+                       engine: Engine, conf: float) -> NormalizedFloorplan:
+    """YOLO when asked or available; OpenCV otherwise.
+
+    'auto' is deliberately forgiving: a checkpoint that fails on an unusual
+    drawing should not turn an upload into a 422 when the geometry fallback
+    can still produce walls.
+    """
+    use_yolo = engine == "yolo" or (engine == "auto" and yolo_available())
+    if use_yolo:
+        try:
+            return parse_raster_yolo(path, pixels_per_meter=pixels_per_meter, conf=conf)
+        except Exception as exc:
+            if engine == "yolo":
+                raise
+            print(f"  [upload] YOLO engine failed ({type(exc).__name__}: {exc}); "
+                  "falling back to OpenCV")
+    return parse_raster(path, pixels_per_meter=pixels_per_meter)
+
+
 @router.post("/upload", response_model=BlueprintSummary)
 async def upload_blueprint(
     file: UploadFile = File(...),
@@ -50,6 +74,14 @@ async def upload_blueprint(
         description="Raster only: real-world scale. Omit to let the parser "
                     "estimate it from wall thickness (uncalibrated).",
     ),
+    engine: Engine = Query(
+        "auto",
+        description="Raster only. 'auto' uses the fine-tuned YOLO model when a "
+                    "checkpoint is present (walls + rooms + doors + windows), and "
+                    "falls back to OpenCV. 'opencv' forces the pure-geometry path.",
+    ),
+    conf: float = Query(0.25, ge=0.05, le=0.95,
+                        description="Raster only, YOLO engine: detection confidence."),
 ):
     blueprint_id = str(uuid.uuid4())
     # Never trust the client filename for paths: keep basename only so a name
@@ -71,7 +103,7 @@ async def upload_blueprint(
         if suffix == ".dxf":
             floorplan = parse_dxf(str(dest))
         else:
-            floorplan = parse_raster(str(dest), pixels_per_meter=pixels_per_meter)
+            floorplan = _parse_raster_plan(str(dest), pixels_per_meter, engine, conf)
     except Exception as exc:
         dest.unlink(missing_ok=True)
         kind = "DXF" if suffix == ".dxf" else "image/PDF"

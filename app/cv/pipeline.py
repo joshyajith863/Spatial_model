@@ -3,10 +3,13 @@ CV perception pipeline: raster blueprint -> vector geometry (draft SKG input).
 
 Stages:
     1. preprocess(image)      -> deskew, normalize, upscale if low-res (OpenCV) [planned]
-    2. detect_segment(image)  -> segmenter: wall/door/window/floor polygons       [planned]
+    2. detect_segment(image)  -> walls/doors/windows/floor polygons        [yolo_floorplan.py]
     3. read_text(image)       -> OCR: room labels, dimension strings              [implemented]
-    4. calibrate_scale(...)   -> scale annotation -> dimension-line -> manual      [planned]
+    4. calibrate_scale(...)   -> annotation -> dimension line -> manual two-point  [planned]
     5. build_draft_graph(...) -> assemble into app.skg.engine graph format         [planned]
+
+Stage 2 lives in `app.cv.yolo_floorplan.parse_raster_yolo` (fine-tuned YOLO11-seg) with
+`app.cv.raster.parse_raster` as the no-model fallback; the API picks between them per upload.
 """
 
 from app.cv.ocr import get_ocr

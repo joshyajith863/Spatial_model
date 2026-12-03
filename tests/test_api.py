@@ -83,3 +83,39 @@ def test_upload_traversal_filename_leaves_no_file(tmp_path):
     r = client.post("/api/blueprints/upload", files={"file": ("../../evil.png", b"\x89PNG")})
     assert r.status_code in (415, 422)
     assert list(Path("data").glob("**/evil.png")) == []
+
+
+def _plan_png(tmp_path):
+    """A walled box with one internal wall: enough for the OpenCV path."""
+    import cv2
+    import numpy as np
+
+    image = np.full((400, 600, 3), 255, np.uint8)
+    cv2.rectangle(image, (40, 40), (560, 360), (0, 0, 0), 12)
+    cv2.line(image, (300, 40), (300, 360), (0, 0, 0), 10)
+    path = tmp_path / "plan.png"
+    cv2.imwrite(str(path), image)
+    return path
+
+
+def test_upload_engine_opencv_has_no_openings(tmp_path):
+    plan = _plan_png(tmp_path)
+    r = client.post(
+        "/api/blueprints/upload?engine=opencv&pixels_per_meter=100",
+        files={"file": (plan.name, plan.read_bytes(), "image/png")},
+    )
+    assert r.status_code == 200
+    floorplan = r.json()["floorplan"]
+    assert floorplan["walls"]
+    assert floorplan["openings"] == []      # OpenCV path knows no doors/windows
+    assert floorplan["source_format"] == "raster"
+
+
+def test_upload_rejects_unknown_engine(tmp_path):
+    plan = _plan_png(tmp_path)
+    r = client.post(
+        "/api/blueprints/upload?engine=magic",
+        files={"file": (plan.name, plan.read_bytes(), "image/png")},
+    )
+    assert r.status_code == 422
+
