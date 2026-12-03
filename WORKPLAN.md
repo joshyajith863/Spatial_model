@@ -70,9 +70,11 @@ Nothing here has run outside the authoring sandbox — start here.
 
 ## Phase 2: Scale calibration (1–2 days)
 
-- [ ] Viewer: click two points, enter the real distance → derive `pixels_per_meter`.
-- [ ] API accepts that value; parser applies it **before** mesh and graph are built.
-- [ ] Add a sensible default so the demo never produces a 40-meter bedroom.
+- [x] Viewer: click two points, enter the real distance → derive `pixels_per_meter`
+      (`/static/calibrate.html`, linked from the 3D viewer).
+- [x] API accepts that value; parser applies it **before** mesh and graph are built
+      (`POST /api/blueprints/{id}/calibrate`, rescales in place via `app/cv/scale.py`).
+- [x] Add a sensible default so the demo never produces a 40-meter bedroom.
 - [ ] Later improvement: OCR a dimension string (`12'-6"`) and propose scale automatically.
 
 **Done when:** a known room measures within 5% of its true area.

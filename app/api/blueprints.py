@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, UploadFile, File, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from app.cv.pipeline import read_text
-from app.cv.raster import parse_raster
+from app.cv.raster import load_raster, parse_raster
+from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
 from app.cv.yolo_floorplan import parse_raster_yolo, yolo_available
 from app.models import NormalizedFloorplan
 from app.parsers.dxf_parser import parse_dxf
@@ -167,6 +169,75 @@ def get_floorplan(blueprint_id: str):
     if not bp or not bp.get("floorplan"):
         raise HTTPException(status_code=404, detail="Floorplan not found")
     return bp["floorplan"]
+
+
+@router.get("/{blueprint_id}/image")
+def get_blueprint_image(blueprint_id: str):
+    """The source raster, so a UI can overlay/click on it (PDFs are rasterised)."""
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    path = Path(bp["path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Source file no longer on disk")
+    if path.suffix.lower() in RASTER_EXTS and path.suffix.lower() != ".pdf":
+        return FileResponse(path)
+
+    # PDF (or anything cv2 can read): hand back a PNG of page 1.
+    import cv2
+
+    rgb = load_raster(str(path))
+    ok, buffer = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    if not ok:
+        raise HTTPException(status_code=422, detail="Could not rasterise the source file")
+    return Response(content=buffer.tobytes(), media_type="image/png")
+
+
+class CalibrationRequest(BaseModel):
+    """Either give the scale directly, or two image points + the real distance."""
+
+    pixels_per_meter: float | None = None
+    pixel_a: tuple[float, float] | None = None  # source-image pixels, y-down
+    pixel_b: tuple[float, float] | None = None
+    distance_m: float | None = None
+
+
+@router.post("/{blueprint_id}/calibrate", response_model=BlueprintSummary)
+def calibrate_blueprint(blueprint_id: str, req: CalibrationRequest):
+    """Correct the raster scale after a human measured a known dimension.
+
+    Rescales the parsed geometry in place (it is linear in px/m), so walls, rooms,
+    openings, the 3D mesh and any confirmed graph all move to the new scale.
+    """
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+
+    try:
+        if req.pixels_per_meter is not None:
+            ppm = req.pixels_per_meter
+        elif req.pixel_a is not None and req.pixel_b is not None and req.distance_m is not None:
+            ppm = pixels_per_meter_from_points(req.pixel_a, req.pixel_b, req.distance_m)
+        else:
+            raise ValueError(
+                "Provide pixels_per_meter, or pixel_a + pixel_b + distance_m."
+            )
+        bp["floorplan"] = rescale_floorplan(floorplan, ppm)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # A confirmed graph was built at the old scale: rebuild it from the new one.
+    if bp.get("graph") is not None:
+        bp["graph"] = build_skg(bp["floorplan"])
+        store.save(blueprint_id, bp["graph"])
+
+    return BlueprintSummary(
+        id=blueprint_id, filename=bp["filename"],
+        status=bp["status"], floorplan=bp["floorplan"],
+    )
 
 
 @router.post("/{blueprint_id}/confirm")

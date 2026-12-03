@@ -686,6 +686,7 @@ def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
     ips = [ip for ip in (local, lan_ip()) if ip]
     for ip in dict.fromkeys(ips):
         print(f"  viewer : http://{ip}:{port}/")
+        print(f"  calibrate: http://{ip}:{port}/static/calibrate.html")
         print(f"  docs   : http://{ip}:{port}/docs")
         print(f"  health : http://{ip}:{port}/health")
     print(f"\n  host={host} port={port} reload={reload}")
@@ -776,6 +777,7 @@ def system_check() -> int:
     yolo_ckpts = find_yolo_checkpoints(limit=3)
     print(f"    YOLO ckpts   : {len(yolo_ckpts)} found" + (f" (newest: {yolo_ckpts[0].relative_to(ROOT)})" if yolo_ckpts else ""))
     print(f"    viewer       : {'ok' if (ROOT / 'app' / 'static' / 'viewer.html').exists() else 'MISSING'}")
+    print(f"    calibrate UI : {'ok' if (ROOT / 'app' / 'static' / 'calibrate.html').exists() else 'MISSING'}")
 
     if missing:
         print("\n  install missing packages with:")

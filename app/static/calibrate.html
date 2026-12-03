@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spatial Copilot — Calibrate scale</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; min-height: 100%; background: #14161a; color: #e7e7e7;
+                 font: 14px/1.45 system-ui, sans-serif; }
+    header { padding: 14px 18px; border-bottom: 1px solid #2a2e36; }
+    header h1 { font-size: 16px; margin: 0; }
+    header p { margin: 4px 0 0; color: #9aa0aa; font-size: 12px; }
+    main { display: flex; gap: 16px; align-items: flex-start; padding: 16px 18px; flex-wrap: wrap; }
+    #panel { flex: 0 0 320px; background: #1b1e24; border: 1px solid #2a2e36; border-radius: 8px;
+             padding: 14px; }
+    #panel label { display: block; font-size: 12px; color: #9aa0aa; margin-top: 12px; }
+    #panel input, #panel select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 7px 8px;
+             border: 1px solid #3a3f4a; border-radius: 6px; background: #23262d; color: #e7e7e7;
+             font: inherit; }
+    #panel .row { display: flex; gap: 8px; margin-top: 8px; }
+    #panel .row input { flex: 1; }
+    #panel .row select { flex: 0 0 78px; }
+    button { padding: 8px 10px; border: 1px solid #3a3f4a; border-radius: 6px; background: #23262d;
+             color: #e7e7e7; cursor: pointer; font: inherit; }
+    button:hover:not(:disabled) { background: #2c3038; }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { width: 100%; margin-top: 12px; background: #1f4f8f; border-color: #2f6fc0; }
+    button.primary:hover:not(:disabled) { background: #245ba3; }
+    #summary { margin-top: 12px; padding: 10px; border: 1px solid #2a2e36; border-radius: 6px;
+               background: #14161a; font-size: 12px; color: #c9ced6; white-space: pre-wrap; }
+    #status { margin-top: 10px; font-size: 12px; color: #9aa0aa; white-space: pre-wrap; }
+    #status.ok { color: #6fd18a; }
+    #status.err { color: #ff6b6b; }
+    #warn { margin-top: 8px; font-size: 12px; color: #e0b341; white-space: pre-wrap; }
+    #stage { position: relative; background: #0f1115; border: 1px solid #2a2e36; border-radius: 8px;
+             padding: 10px; }
+    canvas { display: block; cursor: crosshair; }
+    #hint { position: absolute; top: 16px; left: 16px; padding: 6px 9px; border-radius: 6px;
+            background: rgba(20,22,26,.85); border: 1px solid #2a2e36; font-size: 12px; color: #9aa0aa; }
+    #links { margin-top: 12px; font-size: 12px; }
+    #links a { color: #6fb3ff; }
+    .steps { margin: 12px 0 0; padding-left: 18px; color: #9aa0aa; font-size: 12px; }
+    .steps li { margin: 3px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Calibrate scale</h1>
+    <p>Raster plans have no units. Click two ends of a dimension you know, type the real
+       length, and the parsed geometry, 3D mesh and graph are rescaled.</p>
+  </header>
+
+  <main>
+    <section id="panel">
+      <label for="bpId">Blueprint id</label>
+      <div class="row">
+        <input id="bpId" placeholder="from POST /api/blueprints/upload" />
+        <button id="btnLoad">Load</button>
+      </div>
+
+      <label for="file">…or upload a raster plan</label>
+      <input id="file" type="file" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf" />
+      <div class="row">
+        <select id="engine">
+          <option value="auto">auto engine</option>
+          <option value="yolo">yolo</option>
+          <option value="opencv">opencv</option>
+        </select>
+        <button id="btnUpload">Upload &amp; parse</button>
+      </div>
+
+      <div id="summary">No blueprint loaded.</div>
+
+      <ol class="steps">
+        <li>Click two ends of a wall/dimension on the image.</li>
+        <li>Type the real distance between them.</li>
+        <li>Apply — blue lines are the current parsed walls.</li>
+      </ol>
+
+      <label for="distance">Real distance</label>
+      <div class="row">
+        <input id="distance" type="number" min="0.05" step="0.01" placeholder="e.g. 3.20" />
+        <select id="unit">
+          <option value="1">m</option>
+          <option value="0.01">cm</option>
+          <option value="0.001">mm</option>
+        </select>
+      </div>
+
+      <button id="btnApply" class="primary" disabled>Apply calibration</button>
+
+      <div id="status">Load a blueprint to begin.</div>
+      <div id="warn"></div>
+
+      <div id="links"></div>
+    </section>
+
+    <section id="stage">
+      <canvas id="canvas" width="640" height="420"></canvas>
+      <div id="hint">No image loaded.</div>
+    </section>
+  </main>
+
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const state = { id: null, plan: null, img: null, scale: 1, points: [] };
+
+    function setStatus(text, kind = "") {
+      const el = $("status");
+      el.textContent = text;
+      el.className = kind;
+    }
+
+    function renderSummary() {
+      const p = state.plan;
+      if (!p) { $("summary").textContent = "No blueprint loaded."; return; }
+      const area = p.rooms.reduce((sum, r) => sum + r.area_m2, 0);
+      const doors = p.openings.filter((o) => o.kind === "door").length;
+      const windows = p.openings.length - doors;
+      const ppm = p.pixels_per_meter ? `${p.pixels_per_meter.toFixed(1)} px/m` : "no raster scale";
+      const w = (p.bounds[2] - p.bounds[0]).toFixed(2);
+      const h = (p.bounds[3] - p.bounds[1]).toFixed(2);
+      $("summary").textContent =
+        `${ppm}\n` +
+        `${p.walls.length} walls · ${p.rooms.length} rooms · ${doors} doors · ${windows} windows\n` +
+        `total room area ${area.toFixed(1)} m² · extent ${w} × ${h} m`;
+      $("warn").textContent = (p.warnings || []).slice(-3).join("\n");
+    }
+
+    function draw() {
+      const canvas = $("canvas");
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!state.img) return;
+
+      ctx.drawImage(state.img, 0, 0, canvas.width, canvas.height);
+
+      // Parsed walls back-projected onto the source image (plan y is up).
+      const p = state.plan;
+      const ppm = p && p.pixels_per_meter;
+      if (ppm) {
+        const imgH = state.img.naturalHeight;
+        const s = state.scale;
+        ctx.strokeStyle = "rgba(77,163,255,.9)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (const wall of p.walls) {
+          ctx.moveTo(wall.start.x * ppm * s, (imgH - wall.start.y * ppm) * s);
+          ctx.lineTo(wall.end.x * ppm * s, (imgH - wall.end.y * ppm) * s);
+        }
+        ctx.stroke();
+      }
+
+      const pts = state.points;
+      if (pts.length) {
+        ctx.strokeStyle = "#ffd166";
+        ctx.lineWidth = 2;
+        if (pts.length === 2) {
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x * state.scale, pts[0].y * state.scale);
+          ctx.lineTo(pts[1].x * state.scale, pts[1].y * state.scale);
+          ctx.stroke();
+        }
+        for (const q of pts) {
+          ctx.beginPath();
+          ctx.arc(q.x * state.scale, q.y * state.scale, 5, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffd166";
+          ctx.fill();
+          ctx.strokeStyle = "#14161a";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+    }
+
+    function layout() {
+      if (!state.img) return;
+      const w = state.img.naturalWidth;
+      const h = state.img.naturalHeight;
+      const maxW = Math.max(480, Math.min(1100, window.innerWidth - 400));
+      const maxH = Math.max(320, window.innerHeight - 150);
+      state.scale = Math.min(maxW / w, maxH / h, 2);
+      const canvas = $("canvas");
+      canvas.width = Math.round(w * state.scale);
+      canvas.height = Math.round(h * state.scale);
+      canvas.style.width = `${canvas.width}px`;
+      canvas.style.height = `${canvas.height}px`;
+      $("hint").textContent = state.points.length
+        ? "Click to start over"
+        : "Click two ends of a known dimension";
+      draw();
+    }
+
+    function updateApply() {
+      const distance = parseFloat($("distance").value) * parseFloat($("unit").value);
+      $("btnApply").disabled = !(state.id && state.points.length === 2 && distance > 0.05);
+    }
+
+    async function loadBlueprint(id) {
+      if (!id) { setStatus("Enter a blueprint id first.", "err"); return; }
+      setStatus("Loading…");
+      state.id = id;
+      try {
+        const [planRes, imgRes] = await Promise.all([
+          fetch(`/api/blueprints/${id}/floorplan`),
+          fetch(`/api/blueprints/${id}/image`),
+        ]);
+        if (!planRes.ok) {
+          const body = await planRes.json().catch(() => ({}));
+          throw new Error(body.detail || `floorplan ${planRes.status}`);
+        }
+        if (!imgRes.ok) {
+          const body = await imgRes.json().catch(() => ({}));
+          throw new Error(body.detail || `image ${imgRes.status}`);
+        }
+
+        state.plan = await planRes.json();
+        const url = URL.createObjectURL(await imgRes.blob());
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = () => reject(new Error("could not decode the source image"));
+          img.src = url;
+        });
+        state.img = img;
+        state.points = [];
+        $("links").textContent = "";
+        layout();
+        renderSummary();
+        updateApply();
+        setStatus("Loaded. Click two points on the image.", "ok");
+      } catch (err) {
+        state.img = null;
+        setStatus(String(err.message || err), "err");
+      }
+    }
+
+    async function applyCalibration() {
+      const distance = parseFloat($("distance").value) * parseFloat($("unit").value);
+      if (!(distance > 0.05) || state.points.length !== 2) return;
+
+      setStatus("Applying…");
+      try {
+        const response = await fetch(`/api/blueprints/${state.id}/calibrate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pixel_a: [state.points[0].x, state.points[0].y],
+            pixel_b: [state.points[1].x, state.points[1].y],
+            distance_m: distance,
+          }),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || `calibrate ${response.status}`);
+
+        state.plan = body.floorplan;
+        state.points = [];   // the scale changed: old clicks would compound
+        $("distance").value = "";
+        layout();
+        renderSummary();
+        updateApply();
+        setStatus(
+          `Calibrated to ${state.plan.pixels_per_meter.toFixed(1)} px/m. ` +
+          "Areas and the 3D mesh now use this scale.",
+          "ok",
+        );
+        addLinks();
+      } catch (err) {
+        setStatus(String(err.message || err), "err");
+      }
+    }
+
+    function addLinks() {
+      const wrap = $("links");
+      wrap.innerHTML = "";
+      const build = document.createElement("button");
+      build.textContent = "Build 3D model";
+      build.onclick = async () => {
+        setStatus("Building GLB…");
+        try {
+          const response = await fetch("/api/mesh/to-glb", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ blueprint_id: state.id }),
+          });
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.detail || `mesh ${response.status}`);
+          setStatus(
+            `GLB: ${body.triangle_count} triangles, ${body.wall_area_m2.toFixed(1)} m² of wall, ` +
+            `${body.floor_area_m2.toFixed(1)} m² of floor.`,
+            "ok",
+          );
+          const link = document.createElement("a");
+          link.href = `/static/viewer.html?src=${encodeURIComponent(body.url)}&name=Calibrated%20plan`;
+          link.textContent = "Open in 3D viewer →";
+          link.target = "_blank";
+          wrap.appendChild(link);
+        } catch (err) {
+          setStatus(String(err.message || err), "err");
+        }
+      };
+      wrap.appendChild(build);
+    }
+
+    $("canvas").addEventListener("click", (event) => {
+      if (!state.img) return;
+      const canvas = $("canvas");
+      const rect = canvas.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) * (canvas.width / rect.width)) / state.scale;
+      const y = ((event.clientY - rect.top) * (canvas.height / rect.height)) / state.scale;
+      if (state.points.length >= 2) state.points = [];
+      state.points.push({ x, y });
+      if (state.points.length === 2) {
+        const [a, b] = state.points;
+        $("hint").textContent = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)} px selected`;
+      } else {
+        $("hint").textContent = "Click the other end";
+      }
+      draw();
+      updateApply();
+    });
+
+    $("btnLoad").onclick = () => loadBlueprint($("bpId").value.trim());
+    $("bpId").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") loadBlueprint($("bpId").value.trim());
+    });
+
+    $("btnUpload").onclick = async () => {
+      const file = $("file").files[0];
+      if (!file) { setStatus("Choose an image or PDF first.", "err"); return; }
+      setStatus("Uploading and parsing (YOLO takes ~1–2 s)…");
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const response = await fetch(
+          `/api/blueprints/upload?engine=${encodeURIComponent($("engine").value)}`,
+          { method: "POST", body: form },
+        );
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || `upload ${response.status}`);
+        $("bpId").value = body.id;
+        await loadBlueprint(body.id);
+      } catch (err) {
+        setStatus(String(err.message || err), "err");
+      }
+    };
+    $("distance").addEventListener("input", updateApply);
+    $("unit").addEventListener("change", updateApply);
+    $("btnApply").onclick = applyCalibration;
+    window.addEventListener("resize", () => layout());
+
+    const params = new URLSearchParams(location.search);
+    const initial = params.get("id");
+    if (initial) {
+      $("bpId").value = initial;
+      loadBlueprint(initial);
+    }
+  </script>
+</body>
+</html>

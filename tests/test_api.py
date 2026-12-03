@@ -119,3 +119,82 @@ def test_upload_rejects_unknown_engine(tmp_path):
     )
     assert r.status_code == 422
 
+
+# --- Scale calibration (Phase 2) --------------------------------------------
+def _upload_plan(tmp_path, pixels_per_meter: int = 100):
+    plan = _plan_png(tmp_path)
+    response = client.post(
+        f"/api/blueprints/upload?engine=opencv&pixels_per_meter={pixels_per_meter}",
+        files={"file": (plan.name, plan.read_bytes(), "image/png")},
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_upload_records_the_scale(tmp_path):
+    body = _upload_plan(tmp_path, 100)
+    assert body["floorplan"]["pixels_per_meter"] == 100
+
+
+def test_calibrate_two_points_rescales_geometry(tmp_path):
+    body = _upload_plan(tmp_path, 100)
+    blueprint_id = body["id"]
+    before = body["floorplan"]
+
+    # measured on the image: 200 px is really 1 m -> 200 px/m, so lengths halve
+    response = client.post(
+        f"/api/blueprints/{blueprint_id}/calibrate",
+        json={"pixel_a": [0, 0], "pixel_b": [200, 0], "distance_m": 1.0},
+    )
+    assert response.status_code == 200
+    after = response.json()["floorplan"]
+
+    assert after["pixels_per_meter"] == pytest.approx(200)
+    assert after["bounds"][2] == pytest.approx(before["bounds"][2] / 2, rel=1e-6)
+    assert after["rooms"], "the synthetic box should produce rooms"
+    assert after["rooms"][0]["area_m2"] == pytest.approx(
+        before["rooms"][0]["area_m2"] / 4, rel=1e-3
+    )
+    assert any("Scale calibrated" in w for w in after["warnings"])
+    assert not any(w.startswith("Scale uncalibrated") for w in after["warnings"])
+
+
+def test_calibrate_rebuilds_a_confirmed_graph(tmp_path):
+    body = _upload_plan(tmp_path, 100)
+    blueprint_id = body["id"]
+    room_id = body["floorplan"]["rooms"][0]["id"]
+
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+    before = store.get(blueprint_id).room_geometry[room_id].area
+    assert before > 0
+
+    # 300 px == 1 m -> 300 px/m, so areas shrink by (100/300)²
+    response = client.post(
+        f"/api/blueprints/{blueprint_id}/calibrate",
+        json={"pixel_a": [0, 0], "pixel_b": [300, 0], "distance_m": 1.0},
+    )
+    assert response.status_code == 200
+
+    after = store.get(blueprint_id).room_geometry[room_id].area
+    assert after == pytest.approx(before * (100 / 300) ** 2, rel=1e-6)
+
+
+def test_calibrate_requires_a_measurement(tmp_path):
+    body = _upload_plan(tmp_path)
+    response = client.post(f"/api/blueprints/{body['id']}/calibrate", json={})
+    assert response.status_code == 422
+
+
+def test_calibrate_rejects_unknown_blueprint():
+    response = client.post(
+        "/api/blueprints/nope/calibrate", json={"pixels_per_meter": 50}
+    )
+    assert response.status_code == 404
+
+
+def test_source_image_is_served_for_overlay(tmp_path):
+    body = _upload_plan(tmp_path)
+    response = client.get(f"/api/blueprints/{body['id']}/image")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("image/")
+

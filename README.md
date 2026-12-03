@@ -73,10 +73,18 @@ The expensive steps (perception, graph build) run once per blueprint. Everything
 
 ## Scale Calibration
 
-Real-world units are recovered via a fallback chain:
-1. Parse an explicit scale annotation (e.g. `1/4" = 1'-0"`) if present.
-2. Otherwise, detect a dimension line + its OCR'd length string, measure its pixel length, and derive a pixel-to-unit ratio.
-3. Otherwise, prompt the user to confirm one known measurement manually (e.g. a door width).
+Raster plans carry no units, so real-world scale comes from a fallback chain:
+
+1. `?pixels_per_meter=` at upload, if the caller already knows it.
+2. **Two-point calibration** — `POST /api/blueprints/{id}/calibrate` with two image points and
+   the real distance between them. The bundled page at `/static/calibrate.html` (linked from the
+   3D viewer) shows the source image with the parsed walls drawn on top: click two ends of a
+   known dimension, type the length, and every coordinate, area, opening width, mesh and graph
+   rescales together (`app/cv/scale.py` — no re-parse, no model run).
+3. Otherwise the parser estimates px/m from median wall thickness (assumed 0.20 m) and flags it
+   in `warnings` — never silently wrong.
+
+Still planned: OCR a dimension string (`12'-6"`) and propose the scale automatically.
 
 ## Academic Foundations
 
@@ -115,13 +123,16 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   - `app/cv/raster.py` — pure OpenCV, no checkpoint needed (wall IoU 0.430); used when no
     model is present or with `?engine=opencv`.
 - **`/docs`** — Swagger UI served from local assets, so it renders on networks that block CDNs.
+- **Scale calibration** — `/static/calibrate.html` overlays the parsed walls on the source image,
+  takes two clicks + a real distance, and rescales the floorplan, mesh and graph in place
+  (areas by the square of the factor).
 
 ### Known gaps / risks
 - **Rooms are empty on real files.** The DXF parser infers rooms from wall loops, but test
   files with no room-boundary layer yield 0 rooms. Raster uploads do get rooms (both engines).
-- **Scale is uncalibrated.** One test DXF parses to a ~1 m footprint — units/scale are wrong
-  for some inputs. Raster uploads accept `?pixels_per_meter=`; otherwise it is estimated and
-  flagged in `warnings`.
+- **Scale is uncalibrated on DXF.** One test DXF parses to a ~1 m footprint — units in the file
+  are trusted. Raster plans have real two-point calibration (`/static/calibrate.html`), and
+  without it fall back to a wall-thickness estimate flagged in `warnings`.
 - **Query translation is regex-only by default.** `POST /api/query/` works end-to-end, but
   the Ollama path (`USE_LLM=1`) is untested on this machine and room matching has no fuzzy
   fallback yet — Phase 6 in `WORKPLAN.md`.

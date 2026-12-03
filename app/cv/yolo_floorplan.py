@@ -428,6 +428,7 @@ def parse_raster_yolo(
         walls=walls,
         rooms=rooms,
         openings=openings,
+        pixels_per_meter=ppm,
         warnings=warnings,
     )
 

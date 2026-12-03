@@ -59,6 +59,7 @@ The single intermediate representation every parser converges to.
 | `walls` | `Wall[]` | |
 | `rooms` | `Room[]` | may be empty (rooms not yet inferred — see Phase 3) |
 | `openings` | `Opening[]` | doors/windows; empty unless the YOLO engine ran |
+| `pixels_per_meter` | float \| null | raster only: the px/m the image was measured at (drives `/calibrate`); null for DXF/sample |
 | `warnings` | `string[]` | parser caveats |
 
 ---
@@ -127,6 +128,40 @@ Lock the (human-verified) draft as ground truth: builds the SKG from the parsed 
 - **Path param:** `blueprint_id`.
 - **Output (200):** `{"id": "<blueprint_id>", "status": "confirmed"}`
 - **Errors:** **404** — unknown id. **409** — blueprint has no parsed floorplan to build from.
+
+### `GET /api/blueprints/{blueprint_id}/image`
+The source raster, for a verification overlay or the calibration page. PDFs are rasterised to
+PNG (first page) on the fly.
+- **Output (200):** `image/*` bytes.
+- **Errors:** **404** — unknown id or source file gone. **422** — the file cannot be rasterised.
+
+### `POST /api/blueprints/{blueprint_id}/calibrate`
+Fix the raster scale after a human measured a known dimension (Phase 2). Geometry is linear in
+`pixels_per_meter`, so the parsed floorplan is **rescaled in place** — no re-parse, no model
+run — and walls, rooms, opening widths, room areas, the 3D mesh and any confirmed graph all move
+to the new scale together.
+
+- **Input (JSON):** either the scale directly, or a two-point measurement:
+
+  ```json
+  { "pixels_per_meter": 48.5 }
+  ```
+  ```json
+  { "pixel_a": [120, 340], "pixel_b": [640, 340], "distance_m": 4.2 }
+  ```
+
+  `pixel_a`/`pixel_b` are in **source-image pixels** (y-down, as the browser sees them).
+  `distance_m` is the real length between the clicked points.
+- **Output (200):** `BlueprintSummary` with the rescaled `floorplan`
+  (`pixels_per_meter` updated, `warnings` gains a `Scale calibrated: …` line).
+- **Errors:**
+  - **404** — unknown blueprint id.
+  - **409** — blueprint has no parsed floorplan.
+  - **422** — no measurement supplied, identical points, a distance ≤ 5 cm, an implausible
+    scale, or a DXF floorplan (already in metres, nothing to calibrate).
+
+  A confirmed graph is rebuilt automatically at the new scale. UI: `/static/calibrate.html`
+  (also linked from the 3D viewer as **Calibrate scale**).
 
 ### `POST /api/blueprints/ocr`
 Stage 3 of the CV pipeline: OCR a **raster** blueprint for room labels and dimension strings.
@@ -259,9 +294,7 @@ These are **not implemented yet**; they document the intended contract so client
 
 | Phase | Method & path | Purpose | Likely input → output |
 |---|---|---|---|
-| 1 | `POST /api/blueprints/upload` (extended) | Accept raster PNG/JPG and PDF (rasterised at ~200 DPI) in addition to DXF; return pixel-unit floorplan + scale factor. | file → `BlueprintSummary` |
-| 2 | `POST /api/blueprints/{id}/scale` | Set calibration from two clicked points + a known real distance → derives `pixels_per_meter`. | `{p1, p2, real_distance_m}` → updated floorplan |
-| 3 | `POST /api/blueprints/{id}/rooms` | Derive room polygons via `polygonize` + OCR labels; attach door-gap adjacency edges to the graph. | — → populated graph |
+| 3 | `POST /api/blueprints/{id}/rooms` | Assign OCR labels to room polygons by point-in-polygon; auto-name the unlabelled ones. | — → populated graph |
 | 4 | `GET /api/blueprints/{id}/openings` | Door/window openings detected from gaps and symbols. | — → `Opening[]` |
 | 5 | `PATCH /api/blueprints/{id}` | Human verification edits: rename/delete rooms, correct doors, mark exits, set `north_offset_deg`. | edit ops → updated graph |
 | 6 | `GET /api/blueprints/{id}/hud` | 2D HUD overlay payload: highlighted path/room over the source image for the last query. | — → overlay JSON |

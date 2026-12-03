@@ -507,6 +507,7 @@ def parse_raster(
         bounds=(min(xs), min(ys), max(xs), max(ys)),
         walls=walls,
         rooms=rooms,
+        pixels_per_meter=ppm,
         warnings=warnings,
     )
 

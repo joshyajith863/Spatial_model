@@ -50,6 +50,9 @@ class NormalizedFloorplan(BaseModel):
     walls: list[Wall]
     rooms: list[Room]
     openings: list[Opening] = []  # doors/windows; empty for DXF and OpenCV raster
+    # Raster only: the px/m the image was measured at. Lets the API rescale the
+    # whole plan when the user calibrates it (no re-parse, no model run).
+    pixels_per_meter: float | None = None
     warnings: list[str] = []
 
 

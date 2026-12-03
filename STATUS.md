@@ -108,11 +108,20 @@ python main.py                               # interactive loader (train / load 
       Failures are dominated by very thin-line scans and heavy hatching (see
       `runs/raster_eval/summary.json`).
 
-### Phase 2 — Scale calibration
-- [ ] Two-point click calibration in the viewer → `pixels_per_meter`.
-- [x] API accepts it (`?pixels_per_meter=`) and the parser applies it **before** mesh + graph build.
+### Phase 2 - Scale calibration
+- [x] **Two-point calibration** — `POST /api/blueprints/{id}/calibrate` takes
+      `{pixel_a, pixel_b, distance_m}` (or a direct `pixels_per_meter`) and rescales the parsed
+      floorplan in place: geometry is linear in px/m, so no re-parse and no model run
+      (`app/cv/scale.py`). Areas scale with the square of the length factor.
+- [x] **Calibration UI** — `app/static/calibrate.html` (linked from the 3D viewer): shows the
+      source image with the current walls overlaid, two clicks + a real distance, then rebuild
+      the 3D model in one button.
+- [x] API accepts `?pixels_per_meter=` at upload and the parser applies it **before** mesh + graph
+      build; `pixels_per_meter` is recorded on the floorplan so later calibration is possible.
+- [x] A confirmed graph is rebuilt automatically when the scale changes.
 - [x] Safe default: estimate from median wall thickness (assumed 0.20 m), clamped, and always
-      flagged in `floorplan.warnings` — so areas are never silently nonsense.
+      flagged in `floorplan.warnings` - so areas are never silently nonsense.
+- [ ] OCR a dimension string (`12'-6"`) and propose the scale automatically.
 
 ### Phase 3 — Rooms and real adjacency  ← blocks queries on real files
 - [x] **First-cut rooms for raster** — enclosed background regions, area-filtered, `inferred=True`.
@@ -201,16 +210,17 @@ python main.py                               # interactive loader (train / load 
 
 - [ ] **Rooms are empty on DXF files without a room layer** — the raster path now infers rooms
       (enclosed regions), but DXF still relies on the walls→polygonize inference; Phase 3.
-- [ ] **Scale is uncalibrated on DXF** — one test DXF parsed to a ~1 m footprint. Raster plans
-      get a wall-thickness estimate + warning; Phase 2's two-click calibration is still missing.
+- [ ] **Scale is still uncalibrated on DXF** — one test DXF parsed to a ~1 m footprint; units in
+      the file are trusted. Raster plans now have real two-point calibration
+      (`POST /api/blueprints/{id}/calibrate` + `/static/calibrate.html`).
 - [ ] **Adjacency falls back to proximity** — with the YOLO engine, edges come from detected
       doors; DXF files and rooms where no door was detected still use the 0.3 m proximity rule.
 - [ ] **Egress exits are provisional** — leaf rooms stand in unless exits are explicitly marked;
       results are labelled `provisional_exits: true`.
 - [ ] **Perception model drift** — the YOLO checkpoint was trained on CubiCasa5K; plans unlike
       that dataset score worse than the OpenCV path (use `?engine=opencv`).
-- [ ] **Openings are not cut in 3D yet** — the `Opening` data exists; the GLB still has solid
-      walls (Phase 4 `manifold3d` step).
+- [ ] **Openings come only from the YOLO engine** — DXF and OpenCV uploads have no `openings`, so
+      their walls stay solid in 3D.
 - [ ] **CPU-only throughput** — YOLO ~1.2 s/plan, OpenCV ~0.12 s/plan; fine one-at-a-time,
       not for batch.
 - [ ] **No auth, open CORS, in-memory storage** — local-network demo only, never expose publicly.

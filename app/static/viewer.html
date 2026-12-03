@@ -47,6 +47,7 @@
     </div>
     <div class="row">
       <button id="btnReset">Reset view</button>
+      <button id="btnCalibrate">Calibrate scale</button>
     </div>
   </div>
 
@@ -249,6 +250,10 @@
       playerRig.position.set(0, 0, 0);
       if (model) frameModel(model);
       else { camera.position.copy(DEFAULT_CAM); controls.target.set(0, 1, 0); controls.update(); }
+    };
+
+    document.getElementById('btnCalibrate').onclick = () => {
+      location.href = '/static/calibrate.html';
     };
 
     // ---- Boot: ?src= overrides, else fall back to the sample. ---------------
