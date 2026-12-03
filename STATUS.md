@@ -142,11 +142,24 @@ python main.py                               # interactive loader (train / load 
 
 ---
 
-## ⬜ Optional / later (Phases 7–10)
+## 🟨 Optional / later (Phases 7–10)
 
-- [ ] **Fine-tune YOLO** — script built, **never actually run** (`--epochs` small first).
-- [ ] **Evaluate YOLO vs. existing segmenter** — harness verified, blocked on a trained
-      `best.pt`.
+- [x] **Fine-tune YOLO11n-seg** on CubiCasa5K (Colab, `--epochs 50`, best checkpoint
+      `weights/yolo_best.pt`, gitignored). Checkpoint metadata: best epoch 7, fitness 0.877,
+      box mAP50 **0.769** / mask mAP50 **0.648** / mask mAP50-95 **0.360**.
+- [x] **Evaluate YOLO vs. the raster pipeline** — `scripts/eval_yolo.py --no-unet`, full
+      748-image validation split, per-class mask IoU:
+
+      | class | YOLO11n-seg | Phase 1 raster |
+      |---|---|---|
+      | floor | **0.834** | 0.430 (wall metric; not room-aware) |
+      | wall | **0.545** | 0.430 |
+      | door | **0.690** | not extracted |
+      | window | **0.663** | not extracted |
+      | mean | **0.683** | — |
+
+      YOLO wins wall extraction (+0.115 IoU) and is the only source for doors/windows,
+      so it is the default for raster ingestion once a checkpoint is present.
 - [ ] **HTTPS for WebXR** — `mkcert` setup, do it in week 1, not on demo day
       (`navigator.xr` is undefined on insecure origins).
 - [ ] **Vendor Three.js** — viewer still pulls from jsDelivr CDN.

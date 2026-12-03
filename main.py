@@ -533,11 +533,12 @@ def interactive_train() -> int:
 # 2. LOAD MODELS
 # ==========================================================================
 def find_yolo_checkpoints(limit: int = 10) -> list[Path]:
-    runs = ROOT / "runs"
-    if not runs.exists():
+    """YOLO checkpoints under runs/ plus any .pt dropped straight into weights/."""
+    roots = [p for p in (ROOT / "runs", WEIGHTS_DIR) if p.exists()]
+    if not roots:
         return []
     found = sorted(
-        (p for p in runs.rglob("*.pt") if p.is_file()),
+        (p for root in roots for p in root.rglob("*.pt") if p.is_file()),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
