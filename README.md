@@ -148,7 +148,12 @@ python main.py load yolo --weights runs/segment/cubicasa/weights/best.pt
 python main.py serve --port 8000 --open          # API + WebXR viewer
 python main.py download                          # fetch pretrained UNet weights
 python main.py check                             # environment / dataset status
+python main.py inspect                           # epoch/metrics of every checkpoint found
 ```
+
+`python main.py inspect path/to/best.pt` reads the checkpoint itself (epoch, run dir,
+validation metrics), which is how you tell a 39-epoch `best.pt` from a stale copy before
+trusting it.
 
 If `python` points at the system interpreter, use the venv explicitly:
 `.\venv\Scripts\python.exe main.py`.

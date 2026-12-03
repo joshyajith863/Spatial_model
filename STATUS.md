@@ -144,22 +144,27 @@ python main.py                               # interactive loader (train / load 
 
 ## 🟨 Optional / later (Phases 7–10)
 
-- [x] **Fine-tune YOLO11n-seg** on CubiCasa5K (Colab, `--epochs 50`, best checkpoint
-      `weights/yolo_best.pt`, gitignored). Checkpoint metadata: best epoch 7, fitness 0.877,
-      box mAP50 **0.769** / mask mAP50 **0.648** / mask mAP50-95 **0.360**.
+- [x] **Fine-tune YOLO11n-seg** on CubiCasa5K (Colab T4, `--epochs 50`, stopped at epoch 39;
+      checkpoint `runs/segment/cubicasa/weights/best.pt`, gitignored). Validation at the best
+      epoch: box mAP50 **0.837** / mask mAP50 **0.703** / mask mAP50-95 **0.401**;
+      precision 0.849 / recall 0.790 (box).
 - [x] **Evaluate YOLO vs. the raster pipeline** — `scripts/eval_yolo.py --no-unet`, full
       748-image validation split, per-class mask IoU:
 
-      | class | YOLO11n-seg | Phase 1 raster |
+      | class | YOLO11n-seg (39 ep) | Phase 1 raster |
       |---|---|---|
-      | floor | **0.834** | 0.430 (wall metric; not room-aware) |
-      | wall | **0.545** | 0.430 |
-      | door | **0.690** | not extracted |
-      | window | **0.663** | not extracted |
-      | mean | **0.683** | — |
+      | floor | **0.864** | room polygons, not comparable |
+      | wall | **0.586** | 0.430 |
+      | door | **0.737** | not extracted |
+      | window | **0.724** | not extracted |
+      | mean | **0.728** | — |
 
-      YOLO wins wall extraction (+0.115 IoU) and is the only source for doors/windows,
+      YOLO wins wall extraction (+0.156 IoU) and is the only source for doors/windows,
       so it is the default for raster ingestion once a checkpoint is present.
+- [ ] **Finish the last 11 epochs** (`--resume` from the Drive checkpoint) — gains are small
+      (mask mAP50-95 went 0.383 → 0.403 between epochs 33 and 39) but it is free to resume.
+- [x] **`python main.py inspect`** — prints epoch / run dir / metrics straight from a `.pt`,
+      so a checkpoint downloaded from Drive can be identified before trusting it.
 - [ ] **HTTPS for WebXR** — `mkcert` setup, do it in week 1, not on demo day
       (`navigator.xr` is undefined on insecure origins).
 - [ ] **Vendor Three.js** — viewer still pulls from jsDelivr CDN.

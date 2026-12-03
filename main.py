@@ -21,6 +21,7 @@ Or script it directly:
     python main.py serve --port 8000 --open
     python main.py download
     python main.py check
+    python main.py inspect runs/segment/cubicasa/weights/best.pt
 
 Run with the project venv, e.g.:
     .\\venv\\Scripts\\python.exe main.py
@@ -782,6 +783,58 @@ def system_check() -> int:
     return 0
 
 
+def inspect_checkpoint(paths: list[str | Path] | None = None) -> int:
+    """Print training metadata for YOLO checkpoints - no inference, no data needed."""
+    targets = [Path(p) for p in (paths or [])]
+    if not targets:
+        targets = find_yolo_checkpoints(limit=10)
+        if not targets:
+            print("  no checkpoints found under runs/ or weights/")
+            print("  pass one explicitly:  python main.py inspect path/to/best.pt")
+            return 1
+
+    banner("Checkpoint info")
+    for path in targets:
+        if not path.exists():
+            print(f"\n  {path}: not found")
+            continue
+        try:
+            import torch
+
+            ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+        except Exception as exc:
+            print(f"\n  {path}: cannot read ({type(exc).__name__}: {exc})")
+            continue
+
+        args = ckpt.get("train_args") or {}
+        metrics = ckpt.get("train_metrics") or {}
+        epoch = int(ckpt.get("epoch", -1))
+        total = int(args.get("epochs", 0) or 0)
+        names = getattr(ckpt.get("model"), "names", None)
+
+        print(f"\n  {path}")
+        print(f"    size        : {path.stat().st_size / 1e6:.1f} MB")
+        print(f"    saved       : {ckpt.get('date', '?')}  (ultralytics {ckpt.get('version', '?')})")
+        if epoch < 0:
+            print(f"    progress    : finished run, {total or '?'} epochs (epoch -1)")
+        else:
+            print(f"    progress    : best checkpoint at epoch {epoch + 1}/{total or '?'}")
+        print(f"    run dir     : {args.get('project', '?')}/{args.get('name', '?')}")
+        print(f"    data        : {args.get('data', '?')}")
+        if ckpt.get("best_fitness") is not None:
+            print(f"    fitness     : {float(ckpt['best_fitness']):.4f}")
+        if isinstance(names, dict) and names:
+            print(f"    classes     : {', '.join(str(v) for _, v in sorted(names.items()))}")
+
+        wanted = [k for k in metrics if k.startswith("metrics/")
+                  and (k.endswith("(B)") or k.endswith("(M)"))]
+        if wanted:
+            print("    val metrics :")
+            for key in wanted:
+                print(f"      {key:<26} {float(metrics[key]):.4f}")
+    return 0
+
+
 # ==========================================================================
 # Interactive menu
 # ==========================================================================
@@ -920,6 +973,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("download", help="download the pretrained UNet weights")
     sub.add_parser("check", help="show environment / dataset status")
+    inspect_p = sub.add_parser("inspect", help="show metadata of YOLO checkpoints")
+    inspect_p.add_argument("paths", nargs="*",
+                           help="checkpoint paths (default: everything under runs/ and weights/)")
     return parser
 
 
@@ -955,6 +1011,8 @@ def main(argv: list[str] | None = None) -> int:
         return load_segmenter(device=args.device, image=args.image)
     if args.command == "serve":
         return serve(host=args.host, port=args.port, reload=args.reload, open_browser=args.open)
+    if args.command == "inspect":
+        return inspect_checkpoint(args.paths)
     if args.command == "download":
         return download_weights()
     if args.command == "check":
