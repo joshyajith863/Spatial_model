@@ -20,8 +20,11 @@ from app.mesh.builder import (
     MeshOptions,
     build_glb,
     sample_floorplan,
+    DEFAULT_DOOR_HEIGHT_M,
     DEFAULT_WALL_HEIGHT_M,
     DEFAULT_WALL_THICKNESS_M,
+    DEFAULT_WINDOW_HEAD_M,
+    DEFAULT_WINDOW_SILL_M,
 )
 # Import the shared blueprint store from the ingestion module.
 from app.api.blueprints import BLUEPRINTS
@@ -39,6 +42,11 @@ class MeshRequest(BaseModel):
     wall_thickness_m: float = DEFAULT_WALL_THICKNESS_M
     include_floors: bool = True
     include_ceiling: bool = False
+    # Openings (doors/windows) are cut out of the walls unless disabled.
+    include_openings: bool = True
+    door_height_m: float = DEFAULT_DOOR_HEIGHT_M
+    window_sill_m: float = DEFAULT_WINDOW_SILL_M
+    window_head_m: float = DEFAULT_WINDOW_HEAD_M
 
 
 class MeshResponse(BaseModel):
@@ -73,6 +81,8 @@ def to_glb(req: MeshRequest):
     opts = MeshOptions(
         wall_height_m=req.wall_height_m, wall_thickness_m=req.wall_thickness_m,
         include_floors=req.include_floors, include_ceiling=req.include_ceiling,
+        include_openings=req.include_openings, door_height_m=req.door_height_m,
+        window_sill_m=req.window_sill_m, window_head_m=req.window_head_m,
     )
 
     if req.sample:

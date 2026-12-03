@@ -133,7 +133,12 @@ python main.py                               # interactive loader (train / load 
       masks and snaps each to the pair of wall-skeleton endpoints that span the gap, so a
       drawn swing arc doesn't drag the segment into the room. Openings carry `wall_index`
       and `width_m`; `/confirm` now builds graph edges from doors instead of proximity.
-- [ ] Cut openings with `manifold3d` booleans; optional ceiling.
+- [x] **Openings cut into the walls** — no CSG dependency: `app/mesh/builder.py` slices the
+      wall height at each door/window edge, subtracts the openings active in that band from
+      the 2D plan (Shapely), and extrudes the band. Doors leave a full-height void to
+      `door_height_m`; windows keep a sill and a head. `include_openings`, `door_height_m`,
+      `window_sill_m`, `window_head_m` are mesh request fields.
+- [x] Optional ceiling (`include_ceiling`) and floor slabs from room polygons.
 
 ### Phase 5 — Human verification UI
 - [ ] Canvas overlay of detected walls/rooms on the source image.

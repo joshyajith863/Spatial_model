@@ -26,6 +26,11 @@ from app.models import NormalizedFloorplan
 DEFAULT_WALL_HEIGHT_M = 2.7
 DEFAULT_WALL_THICKNESS_M = 0.15
 DEFAULT_SLAB_M = 0.06  # floor slab thickness
+DEFAULT_DOOR_HEIGHT_M = 2.05
+DEFAULT_WINDOW_SILL_M = 0.90
+DEFAULT_WINDOW_HEAD_M = 2.10
+OPENING_CUT_MARGIN_M = 0.01  # overshoot so the cut clears the wall faces
+OPENING_LENGTH_MARGIN_M = 0.02  # widen along the wall; detected openings can be short
 
 # -90 deg about X: (x, y, z) -> (x, z, -y). Height (extrude axis) -> world +Y.
 _TO_WORLD = trimesh.transformations.rotation_matrix(-np.pi / 2.0, [1, 0, 0])
@@ -38,6 +43,11 @@ class MeshOptions:
     slab_m: float = DEFAULT_SLAB_M
     include_floors: bool = True
     include_ceiling: bool = False  # optional; ceilings make interiors feel closed-in
+    # Openings: cut door/window voids out of the wall slabs.
+    include_openings: bool = True
+    door_height_m: float = DEFAULT_DOOR_HEIGHT_M
+    window_sill_m: float = DEFAULT_WINDOW_SILL_M
+    window_head_m: float = DEFAULT_WINDOW_HEAD_M
 
 
 @dataclass
@@ -80,19 +90,105 @@ def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
     return wall_geom, floor_geom
 
 
-def _extrude_to_world(geom, height: float) -> list[trimesh.Trimesh]:
-    """Extrude a (Multi)Polygon to `height` and rotate into world orientation."""
+def _polygon_parts(geom) -> list[Polygon]:
+    """Flatten a (Multi)Polygon / GeometryCollection into plain polygons."""
     if geom is None or geom.is_empty:
         return []
-    polys = geom.geoms if isinstance(geom, MultiPolygon) else [geom]
+    if isinstance(geom, Polygon):
+        return [geom]
+    parts = getattr(geom, "geoms", None)
+    if parts is None:
+        return []
+    out: list[Polygon] = []
+    for part in parts:
+        out.extend(_polygon_parts(part))
+    return out
+
+
+def _extrude_to_world(geom, height: float) -> list[trimesh.Trimesh]:
+    """Extrude a (Multi)Polygon to `height` and rotate into world orientation."""
     out = []
-    for poly in polys:
-        if not isinstance(poly, Polygon) or poly.is_empty or poly.area <= 0:
+    for poly in _polygon_parts(geom):
+        if poly.is_empty or poly.area <= 0:
             continue
         m = trimesh.creation.extrude_polygon(poly, height)
         m.apply_transform(_TO_WORLD)
         out.append(m)
     return out
+
+
+# --- Openings ---------------------------------------------------------------
+def _opening_polygon(opening, thickness: float) -> Polygon | None:
+    """2D footprint of a door/window void: the gap segment, wall-thickness wide."""
+    start = (opening.start.x, opening.start.y)
+    end = (opening.end.x, opening.end.y)
+    length = float(np.hypot(end[0] - start[0], end[1] - start[1]))
+    if length <= 1e-6:
+        return None
+
+    # Widen along the wall a little: an opening detected from the mask can be
+    # slightly shorter than the actual gap, which would leave stubs in the doorway.
+    ux = (end[0] - start[0]) / length
+    uy = (end[1] - start[1]) / length
+    start = (start[0] - ux * OPENING_LENGTH_MARGIN_M, start[1] - uy * OPENING_LENGTH_MARGIN_M)
+    end = (end[0] + ux * OPENING_LENGTH_MARGIN_M, end[1] + uy * OPENING_LENGTH_MARGIN_M)
+
+    line = LineString([start, end])
+    return line.buffer(thickness / 2.0 + OPENING_CUT_MARGIN_M, cap_style=2)
+
+
+def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
+    """(z0, z1, footprint) for every opening that can be cut."""
+    cuts = []
+    top = max(0.0, opts.wall_height_m)
+    for opening in floorplan.openings:
+        if opening.kind == "door":
+            z0, z1 = 0.0, min(opts.door_height_m, top)
+        else:
+            z0 = min(opts.window_sill_m, top)
+            z1 = min(opts.window_head_m, top)
+        if z1 - z0 <= 1e-3:
+            continue
+        footprint = _opening_polygon(opening, opts.wall_thickness_m)
+        if footprint is not None:
+            cuts.append((z0, z1, footprint))
+    return cuts
+
+
+def _wall_meshes(floorplan: NormalizedFloorplan, wall_geom, opts: MeshOptions):
+    """Extrude walls band by band so openings become real voids.
+
+    Horizontal slabs instead of booleans: split the wall height at door/window
+    edges, subtract the openings active in each band from the 2D plan, then
+    extrude that band. Doors leave nothing at the bottom, windows leave a sill
+    and a head — with no CSG dependency and no coplanar-face artefacts.
+    """
+    if wall_geom is None or wall_geom.is_empty:
+        return []
+
+    cuts = _opening_cuts(floorplan, opts) if opts.include_openings else []
+    if not cuts:
+        return _extrude_to_world(wall_geom, opts.wall_height_m)
+
+    top = max(0.0, opts.wall_height_m)
+    levels = {0.0, top}
+    for z0, z1, _ in cuts:
+        levels.update(z for z in (z0, z1) if 0.0 < z < top)
+    levels = sorted(levels)
+
+    meshes: list[trimesh.Trimesh] = []
+    for z0, z1 in zip(levels, levels[1:]):
+        if z1 - z0 <= 1e-6:
+            continue
+        mid = (z0 + z1) / 2.0
+        active = [poly for a, b, poly in cuts if a <= mid <= b]
+        geom = wall_geom.difference(unary_union(active)) if active else wall_geom
+        if geom.is_empty:
+            continue
+        for mesh in _extrude_to_world(geom, z1 - z0):
+            mesh.apply_translation([0.0, z0, 0.0])
+            meshes.append(mesh)
+    return meshes
 
 
 def _paint(mesh: trimesh.Trimesh, rgba) -> trimesh.Trimesh:
@@ -117,7 +213,7 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
 
     wall_geom, floor_geom = _plan_geometry(floorplan, opts)
 
-    walls = _combine(_extrude_to_world(wall_geom, opts.wall_height_m))
+    walls = _combine(_wall_meshes(floorplan, wall_geom, opts))
     floors = None
     if opts.include_floors:
         floors = _combine(_extrude_to_world(floor_geom, opts.slab_m))
@@ -129,6 +225,18 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
         warnings.append("No wall geometry; extruded rooms only.")
     if floor_geom is None and opts.include_floors:
         warnings.append("No room polygons; no floor slab generated.")
+
+    cut = [o for o in floorplan.openings] if opts.include_openings else []
+    if cut and walls is not None:
+        doors = sum(1 for o in cut if o.kind == "door")
+        warnings.append(
+            f"Cut {doors} door(s) and {len(cut) - doors} window(s): doors open to "
+            f"{min(opts.door_height_m, opts.wall_height_m):.2f} m, windows span "
+            f"{min(opts.window_sill_m, opts.wall_height_m):.2f}-"
+            f"{min(opts.window_head_m, opts.wall_height_m):.2f} m."
+        )
+    elif cut:
+        warnings.append("Openings present but there are no walls to cut them into.")
 
     # Centre the model on the origin and drop the floor to y=0 so the VR
     # camera/teleport plane lines up with the building floor.

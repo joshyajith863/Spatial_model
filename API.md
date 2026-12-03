@@ -172,8 +172,14 @@ Extrude a stored blueprint's floorplan (or a built-in sample) into a 3D GLB, sav
   | `wall_thickness_m` | float | `0.15` | wall centrelines are buffered by half this |
   | `include_floors` | bool | true | extrude room polygons as floor slabs |
   | `include_ceiling` | bool | false | add a ceiling slab at wall height |
+  | `include_openings` | bool | true | cut detected doors/windows out of the walls |
+  | `door_height_m` | float | `2.05` | void height for doors |
+  | `window_sill_m` | float | `0.90` | bottom of the window void (sill is kept) |
+  | `window_head_m` | float | `2.10` | top of the window void (lintel is kept) |
 
   Provide either `blueprint_id` **or** set `sample: true`.
+  Openings come from the parsed floorplan, so they only exist for raster uploads parsed with
+  `engine=yolo`; `include_openings: false` gives the old solid-wall model for comparison.
 - **Output (200):** `MeshResponse`
   ```json
   {

@@ -100,8 +100,9 @@ This unblocks queries on real files — right now `rooms` is empty.
 - [x] Extend the schema with an `Opening` type (position, width, door/window, owning wall).
 - [x] Detect doors/windows — YOLO mask + wall-gap snap (`app/cv/yolo_floorplan.py`); no need
       for hand-written arc fitting.
-- [ ] Cut openings with `manifold3d` booleans; add floor slabs from room polygons; make the
-      ceiling optional.
+- [x] Cut openings into the walls; add floor slabs from room polygons; make the ceiling
+      optional. Done with horizontal wall bands instead of `manifold3d` booleans — see
+      `app/mesh/builder.py:_wall_meshes`.
 
 **Done when:** the GLB visibly has doorways you can see through.
 

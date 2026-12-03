@@ -127,8 +127,9 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   fallback yet — Phase 6 in `WORKPLAN.md`.
 - **Model domain.** The YOLO checkpoint was trained on CubiCasa5K; plans unlike that dataset
   (hand sketches, heavy hatching) score worse than the OpenCV path — use `?engine=opencv`.
-- **Windows/doors are detected but not cut yet.** `Opening` data exists on the floorplan and in
-  the graph; GLB walls are still solid (Phase 4 `manifold3d` step).
+- **Openings come only from the YOLO engine.** Doors/windows are cut into the GLB walls
+  (`include_openings`, default on) with a sill under windows and a lintel above both; DXF and
+  OpenCV uploads have no `openings`, so their walls stay solid.
 - **CPU-only throughput.** YOLO ~1.2 s/plan and OpenCV ~0.12 s/plan on this laptop — fine
   one-at-a-time, not for batch.
 

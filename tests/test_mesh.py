@@ -3,8 +3,8 @@ import pytest
 pytest.importorskip("trimesh")
 pytest.importorskip("shapely")
 
-from app.mesh.builder import build_glb, build_scene
-from app.models import NormalizedFloorplan, Point, Room, Wall
+from app.mesh.builder import MeshOptions, build_glb, build_scene
+from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
 
 
 def _wall(x0, y0, x1, y1):
@@ -41,3 +41,55 @@ def test_empty_plan_raises():
     empty = NormalizedFloorplan(source_format="test", bounds=(0, 0, 0, 0), walls=[], rooms=[])
     with pytest.raises(ValueError, match="Nothing to extrude"):
         build_scene(empty)
+
+
+# --- Openings ---------------------------------------------------------------
+def _opening_plan(kind: str) -> NormalizedFloorplan:
+    return NormalizedFloorplan(
+        source_format="test",
+        bounds=(0, 0, 4, 0.2),
+        walls=[_wall(0, 0, 4, 0)],       # 4 m long, centred on y=0
+        rooms=[],
+        openings=[Opening(kind=kind, start=Point(x=1.5, y=0), end=Point(x=2.5, y=0),
+                          width_m=1.0, wall_index=0)],
+    )
+
+
+def _wall_volume(plan: NormalizedFloorplan, **options) -> float:
+    scene, _ = build_scene(plan, MeshOptions(include_floors=False, **options))
+    return float(sum(mesh.volume for mesh in scene.geometry.values()))
+
+
+SOLID_H = 2.7
+THICK = 0.15
+DOOR_H = 2.05
+SILL, HEAD = 0.90, 2.10
+
+
+def test_door_is_cut_through_the_wall():
+    plan = _opening_plan("door")
+    solid = _wall_volume(plan, include_openings=False)
+    cut = _wall_volume(plan, include_openings=True)
+
+    assert solid == pytest.approx(4.0 * THICK * SOLID_H, rel=0.01)
+    # opening widened by 2 x 2 cm along the wall
+    assert solid - cut == pytest.approx(1.04 * THICK * DOOR_H, rel=0.05)
+
+
+def test_window_keeps_sill_and_head():
+    plan = _opening_plan("window")
+    solid = _wall_volume(plan, include_openings=False)
+    cut = _wall_volume(plan, include_openings=True)
+
+    assert solid - cut == pytest.approx(1.04 * THICK * (HEAD - SILL), rel=0.05)
+
+
+def test_opening_warnings_and_opt_out():
+    plan = _opening_plan("door")
+
+    _, warnings = build_scene(plan)
+    assert any("Cut 1 door" in w for w in warnings)
+
+    _, warnings = build_scene(plan, MeshOptions(include_openings=False))
+    assert not any(w.startswith("Cut ") for w in warnings)
+
