@@ -111,7 +111,23 @@ Two details worth knowing:
   desynchronises the trainer (LR schedule, warmup, mosaic-disable-at-`close_mosaic`, AMP
   scaler). Use `--resume`; it's the supported path.
 
-Drive writes are slower than local disk, but a checkpoint is ~6 MB per epoch — negligible.
+Drive writes are slower than local disk, but a checkpoint is ~28 MB mid-run (weights + optimizer
++ EMA); Ultralytics **strips** the final `best.pt`/`last.pt` to ~5.7 MB once training finishes.
+
+> **Size is the health check.** If the `last.pt` you are about to resume from is ~5.7 MB, it has
+> been stripped (or only partly uploaded) and has **no optimizer/EMA state**. Resuming from it
+> restarts AdamW's moments at `lr0` and can collapse the segmentation head mid-run — that is
+> exactly what happened on 2026-12-03: a run resumed across Drive sessions diverged from epoch 8
+> and lost ~0.09 mask mAP50-95 by epoch 31, never recovering. Check before resuming:
+>
+> ```bash
+> !ls -lh /content/drive/MyDrive/spatial_runs/segment/cubicasa/weights/last.pt   # expect ~28M
+> !python main.py inspect /content/drive/MyDrive/spatial_runs/segment/cubicasa/weights/last.pt
+> ```
+>
+> `main.py inspect` prints `epoch` and `run dir`; `epoch = -1` means "finished, don't resume".
+> The robust plan is still one continuous session with `--save-period 5`, so a disconnect costs
+> at most 5 epochs of *new* work rather than a corrupted resume chain.
 
 ## 5. Evaluate
 

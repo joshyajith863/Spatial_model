@@ -174,8 +174,16 @@ python main.py                               # interactive loader (train / load 
 
       YOLO wins wall extraction (+0.156 IoU) and is the only source for doors/windows,
       so it is the default for raster ingestion once a checkpoint is present.
-- [ ] **Finish the last 11 epochs** (`--resume` from the Drive checkpoint) — gains are small
-      (mask mAP50-95 went 0.383 → 0.403 between epochs 33 and 39) but it is free to resume.
+- [x] **Attempted the last 11 epochs — it regressed; do not retry.** The 50-epoch zip
+      (`spatial_runs-20261203T075010Z`) is the same experiment continued across Drive sessions:
+      epochs 1–7 match the installed run, diverge at epoch 8, and the **mask branch collapses at
+      epoch 31** (mask mAP50-95 0.396 → 0.309, mask mAP50 0.701 → 0.652) while the box branch
+      holds at ~0.60. Best in that run: **0.3956 @ epoch 30**; its `best.pt` is that epoch,
+      stripped, with `epoch=-1`. The installed 39-epoch checkpoint (**0.4033 @ ep 33**,
+      0.4008 @ ep 39) stays. Cause: resuming from stripped / partially-uploaded Drive
+      checkpoints — no optimizer or EMA state, so AdamW restarts its moments and the
+      segmentation head destabilises. If ever retraining: one continuous session,
+      `--save-period 5`, and only resume from an unstripped `last.pt` (27 MB, not 5.7 MB).
 - [x] **`python main.py inspect`** — prints epoch / run dir / metrics straight from a `.pt`,
       so a checkpoint downloaded from Drive can be identified before trusting it.
 - [ ] **HTTPS for WebXR** — `mkcert` setup, do it in week 1, not on demo day
