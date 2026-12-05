@@ -131,7 +131,16 @@ python main.py                               # interactive loader (train / load 
       on an unusual drawing (`?conf=` tunes the threshold).
 - [ ] Shapely `polygonize` + wall-network faces to replace the enclosed-region heuristic
       (OpenCV engine only — the YOLO engine gets rooms from the floor mask).
-- [ ] PaddleOCR labels assigned by point-in-polygon; auto-name the unlabelled ones.
+- [x] **PaddleOCR room labels** — `app/cv/labeling.py` + `POST /api/blueprints/{id}/labels`
+      (and `?labels=on` on upload; off by default because OCR is ~40–110 s/image on CPU).
+      Assignment: point-in-polygon with a 0.35 m rescue for text sitting on the wall line, one
+      detection per room, most-confident/shorter text wins; dimension strings and paper sizes
+      are rejected, duplicates suffixed (`Bedroom`, `Bedroom 2`), and common Finnish
+      abbreviations expanded (`OH` → Living Room, `MH` → Bedroom, …). Calibrate page has a
+      **Read room labels** button; a confirmed graph is rebuilt so `area of the kitchen` works.
+      Verified on a real plan: 10/18 rooms named from 58 detections, query by name resolved.
+      OCR submodels for photographed paper (doc orientation, unwarping, textline orientation)
+      are disabled: plans are flat drawings, and the models cost ~3× the runtime.
 - [x] **Door-verified adjacency** — detected `Opening`s connect the rooms they touch
       (`app/skg/from_floorplan.py`); rooms no door reaches still fall back to proximity.
 

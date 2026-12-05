@@ -25,3 +25,4 @@ runs/
 artifacts/
 yolo11n-seg.pt
 yolov8n-seg.pt
+.opencode/

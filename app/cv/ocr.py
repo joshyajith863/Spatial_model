@@ -15,6 +15,7 @@ because it is the join between text and geometry and both inputs are needed.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 # Load-order critical on Windows: importing paddle/paddleocr BEFORE torch makes
@@ -94,7 +95,18 @@ class BlueprintOCR:
         # `ConvertPirAttribute2RuntimeAttribute not support
         # [pir::ArrayAttribute<pir::DoubleAttribute>]`. Forcing run_mode="paddle"
         # routes around it; see paddleocr/_common_args.py. Do not turn it back on.
-        self._ocr = PaddleOCR(lang=lang, enable_mkldnn=False)
+        #
+        # The doc-orientation / unwarping / textline-orientation submodels are for
+        # photographed paper. Floor plans are flat, upright, axis-aligned drawings:
+        # the submodels cost ~3x the runtime and can rotate or warp a plan, so they
+        # are off. Measured on CubiCasa plans: 127 s -> 40 s per page, same labels.
+        self._ocr = PaddleOCR(
+            lang=lang,
+            enable_mkldnn=False,
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+        )
         self.lang = lang
 
     def read(self, image_path: str) -> OCRResult:
@@ -128,38 +140,146 @@ class BlueprintOCR:
 
 # --- Room-label assignment -------------------------------------------------
 
+# CubiCasa5K is Finnish, so the most common labels are abbreviations. Expanding
+# the unambiguous ones makes queries ("area of the living room") work on real
+# files instead of requiring the user to know that OH = olohuone.
+LABEL_ABBREVIATIONS = {
+    "OH": "Living Room",
+    "MH": "Bedroom",
+    "KEITTIÖ": "Kitchen",
+    "KEITTIO": "Kitchen",
+    "KPH": "Bathroom",
+    "PH": "Bathroom",
+    "PESU": "Bathroom",
+    "WC": "WC",
+    "VH": "Closet",
+    "SK": "Utility Room",
+    "SAUNA": "Sauna",
+    "TERASSI": "Terrace",
+    "PARVEKE": "Balcony",
+    "VARASTO": "Storage",
+    "SORVAAMO": "Workshop",
+    "TK": "Kitchenette",
+    "ET": "Entrance",
+    "SPK": "Storage",
+}
+
+# Tokens that are drawing furniture, not rooms: paper sizes, north arrows, units.
+NON_LABELS = {
+    "A0", "A1", "A2", "A3", "A4", "SCALE", "PLAN", "DRAWING", "SHEET",
+    "N", "S", "E", "W", "M", "MM", "M2", "M²", "M3", "M³",
+}
+
+MAX_LABEL_CHARS = 40
+MIN_LABEL_LETTERS = 2
+MAX_DIGIT_RATIO = 0.35  # "55 db" / "E1 30" / "10×21" are dimensions, not names
+
+
+def normalize_label_text(raw: str) -> str | None:
+    """Return a room-name candidate, or None for dimension strings/furniture.
+
+    Kept deliberately conservative: a missed label is cosmetic, a wrong label
+    corrupts `area of the kitchen` and every downstream query.
+    """
+    text = re.sub(r"\s+", " ", str(raw)).strip(" .,:;·•-—")
+    if not (MIN_LABEL_LETTERS <= len(text) <= MAX_LABEL_CHARS):
+        return None
+    if text.upper() in NON_LABELS:
+        return None
+
+    letters = sum(1 for ch in text if ch.isalpha())
+    digits = sum(1 for ch in text if ch.isdigit())
+    if letters < MIN_LABEL_LETTERS:
+        return None
+    if digits and digits / (letters + digits) > MAX_DIGIT_RATIO:
+        return None
+
+    if text.isupper() and len(text) > 3:  # SHOUTED ROOM -> Shouted Room; WC/OH stay
+        return text.title()
+    return text
+
+
+def expand_label(text: str) -> str:
+    """Expand exact Finnish abbreviations; leave everything else untouched."""
+    return LABEL_ABBREVIATIONS.get(text.upper(), text)
+
+
 def label_rooms(
     ocr: OCRResult,
     room_polygons: dict[str, Polygon],
     min_confidence: float = 0.5,
+    distance_tolerance: float = 0.0,
 ) -> tuple[dict[str, str], list[TextDetection]]:
-    """Assign OCR text to the room polygon that contains it.
+    """Assign OCR text to rooms. All inputs/outputs use the same coordinate space.
 
-    Returns (room_id -> label, unassigned detections). A detection is a room
-    label candidate only if its centre falls inside a room polygon and its
-    confidence clears min_confidence. When several detections land in the same
-    room the highest-confidence one wins; ties go to the shortest text (a room
-    name beats a dimension string).
+    Pass 1: a text centre inside a room polygon names that room; when several
+    land in one room, the most confident wins, then the shorter text (a room
+    name beats a dimension). Pass 2 (`distance_tolerance > 0`): a still-unnamed
+    room takes the nearest unclaimed text within that distance — labels often
+    sit on the room boundary or over the wall line. A detection never names two
+    rooms. Duplicate names get a numeric suffix ("Bedroom", "Bedroom 2").
+
+    Returns (room_id -> label, detections that were not used).
     """
-    assigned: dict[str, str] = {}
-    best_score: dict[str, tuple[float, int]] = {}
-    unassigned: list[TextDetection] = []
-
-    for det in ocr.detections:
+    candidates: list[tuple[int, TextDetection, str]] = []
+    for index, det in enumerate(ocr.detections):
         if det.confidence < min_confidence:
-            unassigned.append(det)
             continue
-        cx, cy = det.center
-        point = Point(cx, cy)
-        owner = next((rid for rid, poly in room_polygons.items() if poly is not None and poly.covers(point)), None)
-        if owner is None:
-            unassigned.append(det)
+        text = normalize_label_text(det.text)
+        if text is None:
             continue
+        candidates.append((index, det, text))
 
-        # Rank: confidence first, then prefer shorter (label-like) text.
-        rank = (det.confidence, -len(det.text))
-        if owner not in best_score or rank > best_score[owner]:
-            best_score[owner] = rank
-            assigned[owner] = det.text
+    def owners_of(point: Point) -> list[str]:
+        return [
+            room_id for room_id, polygon in room_polygons.items()
+            if polygon is not None and polygon.covers(point)
+        ]
 
-    return assigned, unassigned
+    best: dict[str, tuple[tuple[float, int], str, int]] = {}
+
+    for index, det, text in candidates:
+        owners = owners_of(Point(*det.center))
+        if not owners:
+            continue
+        owner = owners[0]
+        rank = (det.confidence, -len(text))
+        if owner not in best or rank > best[owner][0]:
+            best[owner] = (rank, text, index)
+
+    used = {index for _, _, index in best.values()}
+
+    if distance_tolerance > 0:
+        free = [
+            (index, det, text) for index, det, text in candidates
+            if index not in used and not owners_of(Point(*det.center))
+        ]
+        for room_id, polygon in room_polygons.items():
+            if polygon is None or room_id in best:
+                continue
+            pick: tuple[tuple[float, float], int, str] | None = None
+            for index, det, text in free:
+                if index in used:
+                    continue
+                distance = polygon.distance(Point(*det.center))
+                if distance > distance_tolerance:
+                    continue
+                rank = (-distance, det.confidence)
+                if pick is None or rank > pick[0]:
+                    pick = (rank, index, text)
+            if pick is not None:
+                best[room_id] = ((0.0, 0), pick[2], pick[1])
+                used.add(pick[1])
+
+    labels: dict[str, str] = {}
+    seen: dict[str, int] = {}
+    for room_id in room_polygons:  # floorplan order -> deterministic suffixes
+        if room_id not in best:
+            continue
+        label = expand_label(best[room_id][1])
+        count = seen.get(label, 0) + 1
+        seen[label] = count
+        labels[room_id] = label if count == 1 else f"{label} {count}"
+
+    unassigned = [det for index, det in enumerate(ocr.detections) if index not in used]
+    return labels, unassigned

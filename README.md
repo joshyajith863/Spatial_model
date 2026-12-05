@@ -126,6 +126,13 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
 - **Scale calibration** — `/static/calibrate.html` overlays the parsed walls on the source image,
   takes two clicks + a real distance, and rescales the floorplan, mesh and graph in place
   (areas by the square of the factor).
+- **Room labels (OCR)** — `POST /api/blueprints/{id}/labels` (or `?labels=on` at upload) runs
+  PaddleOCR on the source raster and names rooms. Text inside a polygon names it; text on the
+  wall line is rescued within 0.35 m; dimension strings/paper sizes are rejected; duplicate
+  names are numbered; common Finnish CubiCasa abbreviations expand (`OH` → Living Room,
+  `MH` → Bedroom, `SK` → Utility Room). A confirmed graph is rebuilt, so `area of the kitchen`
+  works. ~40–110 s/image on CPU, so it is on demand — the calibration page has a
+  **Read room labels** button.
 
 ### Known gaps / risks
 - **Rooms are empty on real files.** The DXF parser infers rooms from wall loops, but test
@@ -141,6 +148,10 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
 - **Openings come only from the YOLO engine.** Doors/windows are cut into the GLB walls
   (`include_openings`, default on) with a sill under windows and a lintel above both; DXF and
   OpenCV uploads have no `openings`, so their walls stay solid.
+- **OCR labels are only as good as the drawing and the room polygons.** Very small, rotated or
+  stylised text can be missed (a plan with no printed text correctly yields zero labels), and a
+  label is assigned to whichever detected room contains it — if rooms were merged or missed,
+  names follow the geometry. Cost is ~40–110 s/image on CPU.
 - **CPU-only throughput.** YOLO ~1.2 s/plan and OpenCV ~0.12 s/plan on this laptop — fine
   one-at-a-time, not for batch.
 

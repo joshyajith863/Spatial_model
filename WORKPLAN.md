@@ -87,8 +87,9 @@ This unblocks queries on real files — right now `rooms` is empty.
 
 - [ ] Close small wall gaps; run Shapely `polygonize` on the wall network to get room
       faces; discard the outer face.
-- [ ] PaddleOCR (lite) for room labels; assign each label to its containing polygon via
-      point-in-polygon; name unlabeled rooms `room_3`, etc.
+- [x] PaddleOCR for room labels; assign each label to its containing polygon via
+      point-in-polygon (plus a short-distance rescue for text on the wall line); name unlabeled
+      rooms `room_3`, etc. Common Finnish abbreviations expand to English (`OH` → Living Room).
 - [ ] Replace proximity adjacency with **door-gap detection**: a gap in a shared wall = a
       door = a graph edge (more accurate than the 0.3 m guess).
 - [ ] Do the same for DXF via room layers or the same polygonize step.

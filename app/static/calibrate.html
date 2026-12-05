@@ -71,6 +71,8 @@
       </div>
 
       <div id="summary">No blueprint loaded.</div>
+      <button id="btnLabels" disabled style="width:100%;margin-top:8px">Read room labels
+        <span style="color:#9aa0aa">(~1 min on CPU)</span></button>
 
       <ol class="steps">
         <li>Click two ends of a wall/dimension on the image.</li>
@@ -121,10 +123,16 @@
       const ppm = p.pixels_per_meter ? `${p.pixels_per_meter.toFixed(1)} px/m` : "no raster scale";
       const w = (p.bounds[2] - p.bounds[0]).toFixed(2);
       const h = (p.bounds[3] - p.bounds[1]).toFixed(2);
+      const named = p.rooms.filter((room) => room.label);
+      const labelLine = named.length
+        ? `labels: ${named.slice(0, 6).map((room) => room.label).join(", ")}` +
+          (named.length > 6 ? ` … (+${named.length - 6})` : "")
+        : "labels: none — use “Read room labels”";
       $("summary").textContent =
         `${ppm}\n` +
         `${p.walls.length} walls · ${p.rooms.length} rooms · ${doors} doors · ${windows} windows\n` +
-        `total room area ${area.toFixed(1)} m² · extent ${w} × ${h} m`;
+        `total room area ${area.toFixed(1)} m² · extent ${w} × ${h} m\n` +
+        labelLine;
       $("warn").textContent = (p.warnings || []).slice(-3).join("\n");
     }
 
@@ -197,6 +205,10 @@
       $("btnApply").disabled = !(state.id && state.points.length === 2 && distance > 0.05);
     }
 
+    function updateLabelButton() {
+      $("btnLabels").disabled = !(state.id && state.plan && state.plan.rooms.length > 0);
+    }
+
     async function loadBlueprint(id) {
       if (!id) { setStatus("Enter a blueprint id first.", "err"); return; }
       setStatus("Loading…");
@@ -229,6 +241,7 @@
         layout();
         renderSummary();
         updateApply();
+        updateLabelButton();
         setStatus("Loaded. Click two points on the image.", "ok");
       } catch (err) {
         state.img = null;
@@ -260,6 +273,7 @@
         layout();
         renderSummary();
         updateApply();
+        updateLabelButton();
         setStatus(
           `Calibrated to ${state.plan.pixels_per_meter.toFixed(1)} px/m. ` +
           "Areas and the 3D mesh now use this scale.",
@@ -348,6 +362,28 @@
     $("distance").addEventListener("input", updateApply);
     $("unit").addEventListener("change", updateApply);
     $("btnApply").onclick = applyCalibration;
+
+    $("btnLabels").onclick = async () => {
+      if (!state.id) return;
+      $("btnLabels").disabled = true;
+      setStatus("Reading room labels — PaddleOCR takes about a minute on CPU…");
+      try {
+        const response = await fetch(`/api/blueprints/${state.id}/labels`, { method: "POST" });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || `labels ${response.status}`);
+        state.plan = body.floorplan;
+        renderSummary();
+        updateLabelButton();
+        setStatus(
+          `Named ${body.labelled}/${body.labelled + body.unlabelled} rooms ` +
+          `from ${body.detections} text detections.`,
+          "ok",
+        );
+      } catch (err) {
+        setStatus(String(err.message || err), "err");
+        updateLabelButton();
+      }
+    };
     window.addEventListener("resize", () => layout());
 
     const params = new URLSearchParams(location.search);

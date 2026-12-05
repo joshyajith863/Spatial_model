@@ -91,6 +91,7 @@ Upload a blueprint file, parse it into a `NormalizedFloorplan`, and store it as 
   | `pixels_per_meter` | uncalibrated | real-world scale; omit to estimate from wall thickness (flagged in `warnings`) |
   | `engine` | `auto` | `auto` = YOLO when a checkpoint exists, else OpenCV · `yolo` = force the model (walls + rooms + doors + windows) · `opencv` = force pure geometry (walls + enclosed regions) |
   | `conf` | `0.25` | YOLO detection confidence (0.05–0.95) |
+  | `labels` | `off` | `on` = run PaddleOCR and name rooms during the upload. Slow (~40–110 s/image on CPU), so it is off by default; prefer `POST /{id}/labels` after checking the parse. |
 - **Output (200):** `BlueprintSummary`
   ```json
   {
@@ -162,6 +163,34 @@ to the new scale together.
 
   A confirmed graph is rebuilt automatically at the new scale. UI: `/static/calibrate.html`
   (also linked from the 3D viewer as **Calibrate scale**).
+
+### `POST /api/blueprints/{blueprint_id}/labels`
+Read room names from the stored source raster with PaddleOCR and attach them to the parsed
+rooms (Phase 3). On demand because OCR costs ~40–110 s/image on CPU; run it after checking the
+parse. Labels are what let `area of the kitchen` work instead of `room_7`.
+
+Assignment rules (conservative — a missed label is cosmetic, a wrong one corrupts queries):
+- a text centre inside a room polygon names that room; if several land in one room, the most
+  confident wins, then the shorter text;
+- a still-unnamed room may take the nearest unclaimed text within **0.35 m** (labels sit on the
+  wall line); one detection never names two rooms;
+- dimension strings/paper sizes/north arrows are rejected (`12'-6"`, `3.5`, `A4`, `SCALE`, …);
+- duplicate names get a suffix (`Bedroom`, `Bedroom 2`);
+- common Finnish CubiCasa abbreviations are expanded (`OH` → `Living Room`, `MH` → `Bedroom`,
+  `KPH`/`PESU` → `Bathroom`, `SK` → `Utility Room`, `VH` → `Closet`, …).
+
+- **Path param:** `blueprint_id`.
+- **Query param:** `min_confidence` (default `0.5`, 0.05–0.99).
+- **Output (200):** `BlueprintSummary` + `detections`, `labelled`, `unlabelled`;
+  `floorplan.rooms[].label` is populated, and a confirmed graph is rebuilt so queries see the
+  names. `floorplan.warnings` gains an `OCR labels: named N/M rooms …` line.
+- **Errors:**
+  - **404** — unknown blueprint id.
+  - **409** — no parsed floorplan.
+  - **422** — DXF source (already has metre coordinates), no raster scale, or OCR unavailable
+    (`pip install paddleocr paddlepaddle`).
+
+  UI: `/static/calibrate.html` → **Read room labels**.
 
 ### `POST /api/blueprints/ocr`
 Stage 3 of the CV pipeline: OCR a **raster** blueprint for room labels and dimension strings.
@@ -294,7 +323,6 @@ These are **not implemented yet**; they document the intended contract so client
 
 | Phase | Method & path | Purpose | Likely input → output |
 |---|---|---|---|
-| 3 | `POST /api/blueprints/{id}/rooms` | Assign OCR labels to room polygons by point-in-polygon; auto-name the unlabelled ones. | — → populated graph |
 | 4 | `GET /api/blueprints/{id}/openings` | Door/window openings detected from gaps and symbols. | — → `Opening[]` |
 | 5 | `PATCH /api/blueprints/{id}` | Human verification edits: rename/delete rooms, correct doors, mark exits, set `north_offset_deg`. | edit ops → updated graph |
 | 6 | `GET /api/blueprints/{id}/hud` | 2D HUD overlay payload: highlighted path/room over the source image for the last query. | — → overlay JSON |

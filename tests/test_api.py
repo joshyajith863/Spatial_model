@@ -198,3 +198,69 @@ def test_source_image_is_served_for_overlay(tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("image/")
 
+
+# --- OCR room labels (Phase 3) ----------------------------------------------
+def _fake_ocr(monkeypatch):
+    """Patch the OCR engine so tests never load PaddleOCR or touch the network."""
+    from app.cv import ocr as ocr_module
+    from app.cv.ocr import OCRResult, TextDetection
+
+    class FakeOCR:
+        def read(self, path):  # noqa: ARG002 - interface match
+            return OCRResult(
+                image_size=(600, 400),
+                detections=[TextDetection(
+                    text="KITCHEN", confidence=0.99,
+                    box=[(150, 190), (190, 190), (190, 210), (150, 210)],
+                )],
+            )
+
+    monkeypatch.setattr(ocr_module, "get_ocr", lambda lang="en": FakeOCR())
+
+
+def test_labels_endpoint_names_rooms_and_rebuilds_graph(tmp_path, monkeypatch):
+    _fake_ocr(monkeypatch)
+    monkeypatch.setattr("app.api.blueprints.ocr_available", lambda: True)
+
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+
+    response = client.post(f"/api/blueprints/{blueprint_id}/labels")
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["detections"] == 1
+    assert data["labelled"] >= 1
+    assert data["unlabelled"] == len(data["floorplan"]["rooms"]) - data["labelled"]
+    assert any(room["label"] == "Kitchen" for room in data["floorplan"]["rooms"])
+    assert any("OCR labels:" in w for w in data["floorplan"]["warnings"])
+
+    # the confirmed graph must carry the new name so queries can use it
+    node_labels = [attrs.get("label") for _, attrs in store.get(blueprint_id).graph.nodes(data=True)]
+    assert "Kitchen" in node_labels
+
+
+def test_upload_can_label_inline(tmp_path, monkeypatch):
+    _fake_ocr(monkeypatch)
+    monkeypatch.setattr("app.api.blueprints.ocr_available", lambda: True)
+
+    plan = _plan_png(tmp_path)
+    response = client.post(
+        "/api/blueprints/upload?engine=opencv&pixels_per_meter=100&labels=on",
+        files={"file": (plan.name, plan.read_bytes(), "image/png")},
+    )
+    assert response.status_code == 200
+    floorplan = response.json()["floorplan"]
+    assert any(room["label"] == "Kitchen" for room in floorplan["rooms"])
+    assert any("named" in w for w in floorplan["warnings"])
+
+
+def test_upload_defaults_to_no_labels(tmp_path):
+    body = _upload_plan(tmp_path)
+    assert all(room["label"] is None for room in body["floorplan"]["rooms"])
+
+
+def test_labels_unknown_blueprint():
+    assert client.post("/api/blueprints/nope/labels").status_code == 404
+

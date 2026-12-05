@@ -745,6 +745,7 @@ def system_check() -> int:
         ("safetensors", "safetensors"),
         ("cv2", "opencv-python-headless"),
         ("trimesh", "trimesh"),
+        ("paddleocr", "paddleocr paddlepaddle"),
     )
     print("\n  packages:")
     missing: list[str] = []

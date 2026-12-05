@@ -15,6 +15,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
+from app.cv.labeling import label_floorplan, ocr_available
 from app.cv.pipeline import read_text
 from app.cv.raster import load_raster, parse_raster
 from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
@@ -84,6 +85,11 @@ async def upload_blueprint(
     ),
     conf: float = Query(0.25, ge=0.05, le=0.95,
                         description="Raster only, YOLO engine: detection confidence."),
+    labels: Literal["on", "off"] = Query(
+        "off",
+        description="Raster only: run PaddleOCR and name rooms. Slow (~1 min/image "
+                    "on CPU), so it is off by default; see POST /{id}/labels.",
+    ),
 ):
     blueprint_id = str(uuid.uuid4())
     # Never trust the client filename for paths: keep basename only so a name
@@ -110,6 +116,22 @@ async def upload_blueprint(
         dest.unlink(missing_ok=True)
         kind = "DXF" if suffix == ".dxf" else "image/PDF"
         raise HTTPException(422, f"Could not parse {kind}: {exc}")
+
+    if labels == "on" and suffix != ".dxf":
+        if not ocr_available():
+            floorplan.warnings.append(
+                "Room labels skipped: PaddleOCR is not installed "
+                "(pip install paddleocr paddlepaddle)."
+            )
+        else:
+            try:
+                stats = label_floorplan(str(dest), floorplan)
+                floorplan.warnings.append(
+                    f"OCR labels: named {stats['labelled']}/{stats['rooms']} rooms "
+                    f"from {stats['detections']} text detections."
+                )
+            except Exception as exc:  # noqa: BLE001 - labels must not fail the upload
+                floorplan.warnings.append(f"Room labels skipped: {exc}")
 
     BLUEPRINTS[blueprint_id] = {
         "filename": file.filename,
@@ -237,6 +259,62 @@ def calibrate_blueprint(blueprint_id: str, req: CalibrationRequest):
     return BlueprintSummary(
         id=blueprint_id, filename=bp["filename"],
         status=bp["status"], floorplan=bp["floorplan"],
+    )
+
+
+class LabelResponse(BlueprintSummary):
+    detections: int
+    labelled: int
+    unlabelled: int
+
+
+@router.post("/{blueprint_id}/labels", response_model=LabelResponse)
+def run_labels(blueprint_id: str,
+               min_confidence: float = Query(0.5, ge=0.05, le=0.99)):
+    """Read room names from the source raster and attach them to rooms (Phase 3).
+
+    On demand because PaddleOCR costs ~1 min/image on CPU. Labels are what makes
+    `area of the kitchen` work instead of requiring `room_7`.
+    """
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+    if Path(bp["path"]).suffix.lower() == ".dxf":
+        raise HTTPException(
+            status_code=422,
+            detail="OCR labels are for raster plans; the DXF parser reads room names itself.",
+        )
+    if not ocr_available():
+        raise HTTPException(
+            status_code=422,
+            detail="PaddleOCR is not installed (pip install paddleocr paddlepaddle).",
+        )
+
+    try:
+        stats = label_floorplan(bp["path"], floorplan, min_confidence=min_confidence)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - surface OCR/runtime failures as 422
+        raise HTTPException(status_code=422, detail=f"OCR failed: {exc}") from exc
+
+    floorplan.warnings.append(
+        f"OCR labels: named {stats['labelled']}/{stats['rooms']} rooms "
+        f"from {stats['detections']} text detections."
+    )
+    # Names are query keys: rebuild a confirmed graph so /api/query/ sees them.
+    if bp.get("graph") is not None:
+        bp["graph"] = build_skg(floorplan)
+        store.save(blueprint_id, bp["graph"])
+
+    return LabelResponse(
+        id=blueprint_id, filename=bp["filename"], status=bp["status"],
+        floorplan=floorplan,
+        detections=stats["detections"],
+        labelled=stats["labelled"],
+        unlabelled=stats["rooms"] - stats["labelled"],
     )
 
 
