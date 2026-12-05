@@ -135,7 +135,9 @@ point a person has checked.
 - [ ] Fuzzy-match room names with `rapidfuzz` ("the kitchen", "kitchen", "Kitchenette").
 - [x] Tag exits explicitly (user marks them during verification) instead of treating leaf
       rooms as exits; `PATCH /api/blueprints/{id}` sets `exits`.
-- [ ] Draw the returned path on a 2D HUD over the plan.
+- [x] Draw the returned path on a 2D HUD over the plan — the payload is
+      `GET /api/blueprints/{id}/hud` (last query's room path + room polygons/centroids); the
+      canvas that renders it is still open.
 - [ ] Optional: speech-to-text via the browser Web Speech API (a few lines on top).
 
 **Done when:** a typed or spoken question highlights the correct route on screen.
@@ -188,9 +190,12 @@ and teleports.
 
 ## Phase 9: Egress check, SDG 11 only (2–3 days)
 
-- [ ] Use explicit exits, door widths, and path lengths from the graph.
-- [ ] Report distance to nearest exit; flag door widths below a threshold. **Cite the rule**
-      you use (e.g. a travel-distance limit from your local code) so it isn't an invented number.
+- [x] Use explicit exits, door widths, and path lengths from the graph — `GET
+      /api/blueprints/{id}/egress` (rooms, `exits`, `min_door_width_m`).
+- [x] Report distance to nearest exit; flag door widths below a threshold. **No rule number is
+      quoted**: the endpoint returns graph hops + a straight-line centroid proxy and states the
+      width threshold as the caller's assumption in `basis`. Cite the local code yourself before
+      presenting it as compliance.
 - [ ] Leave energy, daylight, and HVAC as stated roadmap items.
 
 ---

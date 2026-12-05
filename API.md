@@ -265,10 +265,46 @@ directly onto the source image. Uses PaddleOCR (lite), loaded once per process.
 - **Errors:**
   - **415** — file is not a raster image (e.g. a `.dxf`).
 
-> **Planned (Phase 5):** a verification endpoint that accepts *edits* before confirm — e.g.
-> `PATCH /api/blueprints/{id}` to rename/delete rooms, correct door links, and set
-> `north_offset_deg`. `/confirm` builds the graph from the floorplan as-is: detected doors
-> become edges; rooms that no detected door reaches fall back to polygon proximity.
+### `GET /api/blueprints/{blueprint_id}/glb`
+Extrude the stored floorplan with the default mesh options and return the GLB bytes
+(`model/gltf-binary`). Shortcut for the `/api/mesh/to-glb` POST → URL round-trip; rebuilds on
+every call, so it always reflects `PATCH`/`/calibrate` edits.
+
+- **Errors:** **404** unknown id · **409** no parsed floorplan · **422** mesh could not be built.
+
+### `GET /api/blueprints/{blueprint_id}/hud`
+Overlay payload for the **last query** on this blueprint: the room sequence to highlight plus
+every room polygon/centroid, so a 2D canvas or the 3D scene can draw it without a second call.
+
+- **Output (200):**
+  ```json
+  { "blueprint_id": "…", "query": "path from the kitchen to the bedroom",
+    "intent": "find_path", "path": ["room_3", "room_5"],
+    "rooms": [ { "id": "room_3", "label": "Kitchen",
+                 "centroid": [2.1, 3.4],
+                 "polygon": [ { "x": 0.0, "y": 0.0 }, "…" ] } ],
+    "pixels_per_meter": 100.0, "bounds": [0.0, 0.0, 8.0, 6.0] }
+  ```
+  `path` is empty for answers that are not routes (e.g. area). Coordinates are plan metres.
+- **Errors:** **404** unknown id or no query has run yet · **409** no parsed floorplan.
+
+### `GET /api/blueprints/{blueprint_id}/egress`
+Per-room route to the nearest exit plus door widths below a threshold. Runs on the
+**confirmed graph**, so `/confirm` first.
+
+- **Query param:** `min_door_width_m` (default `0.9`).
+- **Output (200):**
+  ```json
+  { "blueprint_id": "…", "exits": ["room_0"], "provisional_exits": false,
+    "min_door_width_m": 0.9, "narrow_doors": [ { "index": 2, "width_m": 0.8 } ],
+    "rooms": [ { "room_id": "room_1", "label": "Bedroom", "reachable": true,
+                 "path": ["room_1", "room_0"], "hops": 1, "approx_distance_m": 3.42 } ],
+    "basis": [ "Routes are graph hops between rooms, not measured walking distance…" ] }
+  ```
+  `approx_distance_m` is straight-line between room centroids — a proxy, not a walking
+  distance. `basis` states every assumption (width threshold, provisional exits) so nothing
+  reads as a quoted code value.
+- **Errors:** **404** unknown id · **409** no parsed floorplan or not confirmed.
 
 ---
 
@@ -374,7 +410,4 @@ These are **not implemented yet**; they document the intended contract so client
 | Phase | Method & path | Purpose | Likely input → output |
 |---|---|---|---|
 | 4 | `GET /api/blueprints/{id}/openings` | Door/window openings detected from gaps and symbols. | — → `Opening[]` |
-| 6 | `GET /api/blueprints/{id}/hud` | 2D HUD overlay payload: highlighted path/room over the source image for the last query. | — → overlay JSON |
-| 8 | `GET /api/blueprints/{id}/glb` | Convenience alias returning the GLB bytes for a confirmed blueprint directly (vs. the `/api/mesh` POST round-trip). | — → GLB bytes |
-| 9 | `GET /api/blueprints/{id}/egress` | SDG-11 egress report: distance to nearest exit, door widths below threshold, cited rule basis. | — → report JSON |
 | 10 | `POST /api/site/report` | Site-aware daylight / ventilation / solar-screening report from lat/lon + north angle (see `WORKPLAN.md`, Phase 10). | site record → ranked findings |

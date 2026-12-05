@@ -21,7 +21,7 @@ from app.cv.pipeline import read_text
 from app.cv.raster import load_raster, parse_raster
 from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
 from app.cv.yolo_floorplan import parse_raster_yolo, yolo_available
-from app.models import NormalizedFloorplan
+from app.models import NormalizedFloorplan, Point
 from app.parsers.dxf_parser import parse_dxf
 from app.skg import store
 from app.skg.from_floorplan import build_skg
@@ -478,6 +478,186 @@ def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
     return BlueprintSummary(
         id=blueprint_id, filename=bp["filename"], status=bp["status"],
         floorplan=floorplan,
+    )
+
+
+class HudRoom(BaseModel):
+    id: str
+    label: str | None
+    centroid: tuple[float, float]
+    polygon: list[Point]
+
+
+class HudOverlay(BaseModel):
+    blueprint_id: str
+    query: str | None
+    intent: str | None
+    path: list[str]
+    rooms: list[HudRoom]
+    pixels_per_meter: float | None
+    bounds: tuple[float, float, float, float]
+
+
+@router.get("/{blueprint_id}/hud", response_model=HudOverlay)
+def query_hud(blueprint_id: str):
+    """Geometry for drawing the last query's answer over the plan (Phase 6).
+
+    `path` is the room sequence (empty for non-path answers such as area);
+    `rooms` carries every room polygon + centroid so a 2D canvas or the 3D scene
+    can highlight the route without a second round-trip.
+    """
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+    last = bp.get("last_query")
+    if last is None:
+        raise HTTPException(status_code=404, detail="No query has run for this blueprint yet.")
+
+    result = last["result"]
+    if result.get("path"):
+        path = list(result["path"])
+    elif result.get("room"):
+        path = [result["room"]]
+    else:
+        path = []
+
+    rooms = [
+        HudRoom(
+            id=room.id, label=room.label,
+            centroid=(sum(p.x for p in room.polygon) / len(room.polygon),
+                      sum(p.y for p in room.polygon) / len(room.polygon)),
+            polygon=room.polygon,
+        )
+        for room in floorplan.rooms
+        if len(room.polygon) >= 3
+    ]
+    return HudOverlay(
+        blueprint_id=blueprint_id, query=last.get("text"), intent=last.get("intent"),
+        path=path, rooms=rooms,
+        pixels_per_meter=floorplan.pixels_per_meter, bounds=floorplan.bounds,
+    )
+
+
+class EgressRoom(BaseModel):
+    room_id: str
+    label: str | None
+    reachable: bool
+    path: list[str] | None
+    hops: int | None
+    approx_distance_m: float | None
+
+
+class NarrowOpening(BaseModel):
+    index: int
+    width_m: float
+
+
+class EgressReport(BaseModel):
+    blueprint_id: str
+    exits: list[str]
+    provisional_exits: bool
+    min_door_width_m: float
+    narrow_doors: list[NarrowOpening]
+    rooms: list[EgressRoom]
+    basis: list[str]
+
+
+@router.get("/{blueprint_id}/egress", response_model=EgressReport)
+def egress_report(blueprint_id: str,
+                  min_door_width_m: float = Query(0.9, gt=0, le=3.0)):
+    """Per-room route to the nearest exit + door widths below a caller threshold.
+
+    This is a graph report, not a code compliance verdict: hops are room-to-room
+    steps, `approx_distance_m` is straight-line between room centroids (a proxy,
+    not a walking distance), and the width threshold is the caller's assumption.
+    """
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+    skg = store.get(blueprint_id)
+    if skg is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Confirm the blueprint first: egress runs on the graph.",
+        )
+
+    centroids = {
+        room_id: geometry.centroid
+        for room_id, geometry in skg.room_geometry.items()
+    }
+
+    def route(room_id: str) -> EgressRoom:
+        try:
+            result = skg.check_egress(room_id)
+        except ValueError:
+            return EgressRoom(room_id=room_id, label=_label_of(floorplan, room_id),
+                              reachable=False, path=None, hops=None,
+                              approx_distance_m=None)
+        path = result["path"]
+        distance = sum(
+            centroids[a].distance(centroids[b])
+            for a, b in zip(path, path[1:])
+            if a in centroids and b in centroids
+        )
+        return EgressRoom(
+            room_id=room_id, label=_label_of(floorplan, room_id), reachable=True,
+            path=path, hops=result["hops"], approx_distance_m=round(distance, 2),
+        )
+
+    narrow = [
+        NarrowOpening(index=index, width_m=opening.width_m)
+        for index, opening in enumerate(floorplan.openings)
+        if opening.kind == "door" and opening.width_m < min_door_width_m
+    ]
+    return EgressReport(
+        blueprint_id=blueprint_id,
+        exits=sorted(skg.exits),
+        provisional_exits=not skg.exits,
+        min_door_width_m=min_door_width_m,
+        narrow_doors=narrow,
+        rooms=[route(room.id) for room in floorplan.rooms],
+        basis=[
+            "Routes are graph hops between rooms, not measured walking distance; "
+            "approx_distance_m is straight-line between room centroids.",
+            "Door widths are the detected/entered opening widths; verify them against "
+            "the drawn plan before citing compliance.",
+            f"The {min_door_width_m:g} m threshold is the caller's assumption, not a "
+            "quoted code value; pass ?min_door_width_m= to change it.",
+            "Exits are the rooms the user marked; when none are marked, leaf rooms are "
+            "used provisionally (provisional_exits=true).",
+        ],
+    )
+
+
+def _label_of(floorplan, room_id: str) -> str | None:
+    return next((room.label for room in floorplan.rooms if room.id == room_id), None)
+
+
+@router.get("/{blueprint_id}/glb")
+def blueprint_glb(blueprint_id: str):
+    """Convenience alias: extrude the stored floorplan and return the GLB bytes."""
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+
+    from app.mesh.builder import MeshOptions, build_glb
+
+    try:
+        result = build_glb(floorplan, MeshOptions())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Could not build mesh: {exc}") from exc
+    return Response(
+        content=result.glb, media_type="model/gltf-binary",
+        headers={"Content-Disposition": f'inline; filename="{blueprint_id}.glb"'},
     )
 
 

@@ -175,7 +175,9 @@ python main.py                               # interactive loader (train / load 
 ### Phase 6 — Query layer upgrade
 - [ ] Wire Ollama as the translator (code exists; **untested against a live Ollama**).
 - [ ] Fuzzy room matching via `rapidfuzz`.
-- [ ] Draw the returned path on a 2D HUD over the plan.
+- [x] **HUD overlay payload** — `GET /api/blueprints/{id}/hud` returns the last query's room
+      path + every room polygon/centroid (plan metres), so a canvas or scene can draw it; the
+      front-end that renders it is still open.
 - [x] Tag exits explicitly during verification (`PATCH … {"exits": [...]}`) instead of
       treating leaf rooms as exits; leaf rooms remain a provisional fallback.
 - [ ] Optional: browser Web Speech API for speech-to-text.
@@ -216,7 +218,12 @@ python main.py                               # interactive loader (train / load 
 - [ ] **HTTPS for WebXR** — `mkcert` setup, do it in week 1, not on demo day
       (`navigator.xr` is undefined on insecure origins).
 - [ ] **Vendor Three.js** — viewer still pulls from jsDelivr CDN.
-- [ ] **SDG-11 egress report** — cite the code basis, don't invent numbers.
+- [x] **SDG-11 egress report** — `GET /api/blueprints/{id}/egress` returns per-room route to
+      the nearest exit (graph hops + straight-line centroid proxy), doors narrower than a
+      caller threshold, and a `basis` list that labels every assumption as an assumption.
+      No code numbers are invented.
+- [x] **GLB alias** — `GET /api/blueprints/{id}/glb` returns the extruded floorplan directly
+      as `model/gltf-binary`, rebuilt per call so edits show up immediately.
 - [ ] **Phase 10 — daylight / ventilation / solar screening** — spec written, not started
       (needs Phases 3 + 4 first).
 - [ ] **Sustainability Advisor** — deferred spec in `WORKPLAN.md` appendix; ship rule-based

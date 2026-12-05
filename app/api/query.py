@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.models import StructuredQuery
+from app.api.blueprints import BLUEPRINTS
 from app.skg import store
 from app.skg.engine import execute
 from app.voice.translator import parse
@@ -44,4 +45,9 @@ def handle_query(req: QueryRequest):
         result = execute(skg, query)
     except (ValueError, KeyError) as e:
         raise HTTPException(422, str(e))
+    blueprint = BLUEPRINTS.get(req.blueprint_id)
+    if blueprint is not None:
+        blueprint["last_query"] = {
+            "text": req.text, "intent": query.intent, "result": result,
+        }
     return QueryResponse(structured_query=query, result=result)

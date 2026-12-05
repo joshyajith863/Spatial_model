@@ -132,6 +132,12 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
 - **Verification edits** — `PATCH /api/blueprints/{id}` renames/deletes rooms, removes wrong
   door/window detections, and marks exits; a confirmed graph is rebuilt so queries reflect the
   corrections immediately. All ids are validated before anything is applied.
+- **Query HUD payload** — `GET /api/blueprints/{id}/hud` returns the last query's room path plus
+  every room polygon/centroid (plan metres); `GET /api/blueprints/{id}/egress` gives each room's
+  route to the nearest exit, doors below a caller-set width, and a `basis` list that marks every
+  assumption as one (graph hops and centroid distances are proxies, not walking distances).
+- **GLB alias** — `GET /api/blueprints/{id}/glb` returns the extruded plan directly as
+  `model/gltf-binary`, rebuilt per call so verification edits are reflected.
 - **Room labels (OCR)** — `POST /api/blueprints/{id}/labels` (or `?labels=on` at upload) runs
   PaddleOCR on the source raster and names rooms. Text inside a polygon names it; text on the
   wall line is rescued within 0.35 m; dimension strings/paper sizes are rejected; duplicate
@@ -144,9 +150,11 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
 - **DXF rooms need closed wall loops.** The parser now polygonizes wall layers with each wall end
   extended by 0.45 m, so a normal door opening closes and rooms stop at the door line — but a plan
   whose walls don't form loops (or a detail/section drawing) still yields no rooms.
-- **Scale is uncalibrated on DXF.** One test DXF parses to a ~1 m footprint — units in the file
-  are trusted. Raster plans have real two-point calibration (`/static/calibrate.html`), and
-  without it fall back to a wall-thickness estimate flagged in `warnings`.
+- **DXF units are trusted unless corrected.** `$INSUNITS` is used as-is; the upload accepts
+  `?units=mm|cm|m|in|ft` to override a missing/wrong header, and a footprint outside 2–500 m
+  raises a warning, but there is no automatic unit inference. Raster plans have real two-point
+  calibration (`/static/calibrate.html`), and without it fall back to a wall-thickness estimate
+  flagged in `warnings`.
 - **Query translation is regex-only by default.** `POST /api/query/` works end-to-end, but
   the Ollama path (`USE_LLM=1`) is untested on this machine and room matching has no fuzzy
   fallback yet — Phase 6 in `WORKPLAN.md`.
@@ -241,7 +249,8 @@ would only work on the host machine. Find your LAN IP with `ipconfig` (Windows) 
 - 3D viewer: `http://localhost:8000/static/viewer.html`
 
 The viewer loads a GLB automatically — the built-in sample by default, or your own via
-`viewer.html?src=<url>` (upload a DXF → `POST /api/mesh/to-glb` → pass the returned `url`).
+`viewer.html?src=<url>` (upload a DXF → `POST /api/mesh/to-glb` → pass the returned `url`, or
+use the `GET /api/blueprints/{id}/glb` alias directly).
 Desktop shows orbit + zoom; in a headset press **Enter VR**, point at the floor, and pull the
 trigger to teleport.
 

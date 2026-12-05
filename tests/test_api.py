@@ -335,6 +335,55 @@ def test_patch_rejects_unknown_blueprint():
     assert client.patch("/api/blueprints/nope", json={}).status_code == 404
 
 
+# --- GLB alias / HUD / egress report ----------------------------------------
+def test_glb_alias_returns_glb_bytes(tmp_path):
+    body = _upload_plan(tmp_path)
+    response = client.get(f"/api/blueprints/{body['id']}/glb")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "model/gltf-binary"
+    assert response.content[:4] == b"glTF"
+
+
+def test_hud_returns_the_last_query_path(tmp_path):
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+
+    assert client.get(f"/api/blueprints/{blueprint_id}/hud").status_code == 404
+
+    query = client.post(
+        "/api/query/",
+        json={"blueprint_id": blueprint_id, "text": "path from room_0 to room_1"},
+    )
+    assert query.status_code == 200
+    expected = query.json()["result"]["path"]
+
+    hud = client.get(f"/api/blueprints/{blueprint_id}/hud")
+    assert hud.status_code == 200
+    data = hud.json()
+    assert data["path"] == expected
+    assert data["query"] == "path from room_0 to room_1"
+    assert {room["id"] for room in data["rooms"]} >= {"room_0", "room_1"}
+    assert data["rooms"][0]["polygon"]
+
+
+def test_egress_report_routes_every_room(tmp_path):
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    assert client.get(f"/api/blueprints/{blueprint_id}/egress").status_code == 409
+
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+    response = client.get(f"/api/blueprints/{blueprint_id}/egress")
+    assert response.status_code == 200
+    report = response.json()
+
+    assert {room["room_id"] for room in report["rooms"]} == {"room_0", "room_1"}
+    assert all(room["reachable"] for room in report["rooms"])
+    assert report["provisional_exits"] is True
+    assert report["narrow_doors"] == []
+    assert any("assumption" in line for line in report["basis"])
+
+
 def test_source_image_is_served_for_overlay(tmp_path):
     body = _upload_plan(tmp_path)
     response = client.get(f"/api/blueprints/{body['id']}/image")
