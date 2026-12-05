@@ -125,7 +125,9 @@ python main.py                               # interactive loader (train / load 
 
 ### Phase 3 — Rooms and real adjacency  ← blocks queries on real files
 - [x] **First-cut rooms for raster** — enclosed background regions, area-filtered, `inferred=True`.
-      (DXF files with no room layer still yield 0 rooms — see Known gaps.)
+- [x] **DXF rooms from the wall network** — `parse_dxf` polygonizes wall layers with each wall end
+      extended by 0.45 m, so a normal 0.9 m door opening closes and room faces stop at the door
+      line; wall cavities and slivers are filtered by width (`_rooms_from_walls`).
 - [x] **Raster ingestion wired into the API** — `?engine=auto|yolo|opencv`; `auto` uses the
       fine-tuned checkpoint when present and silently degrades to OpenCV if the model fails
       on an unusual drawing (`?conf=` tunes the threshold).
@@ -217,8 +219,12 @@ python main.py                               # interactive loader (train / load 
 
 ## ⚠️ Known gaps / risks
 
-- [ ] **Rooms are empty on DXF files without a room layer** — the raster path now infers rooms
-      (enclosed regions), but DXF still relies on the walls→polygonize inference; Phase 3.
+- [ ] **Rooms are empty on DXF files without a room layer** — the raster path infers rooms
+      (enclosed regions), and DXF now polygonizes the wall network with door-width gaps bridged
+      (`_rooms_from_walls`), but a plan whose walls do not form closed loops still yields none.
+      The bundled test DXF is a wall-section detail (~0.8 m), so it legitimately has no rooms.
+- [ ] **Double-line walls** — DXF room faces are bounded by the drawn wall lines, so rooms are
+      slightly smaller than the axis-line area; wall cavities are filtered by width.
 - [ ] **Scale is still uncalibrated on DXF** — one test DXF parsed to a ~1 m footprint; units in
       the file are trusted. Raster plans now have real two-point calibration
       (`POST /api/blueprints/{id}/calibrate` + `/static/calibrate.html`).

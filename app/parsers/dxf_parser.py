@@ -1,4 +1,6 @@
 """DXF -> NormalizedFloorplan (vector input only)."""
+import math
+
 import ezdxf
 from shapely.geometry import LineString, Point as SPoint, Polygon
 from shapely.ops import polygonize, unary_union
@@ -10,6 +12,15 @@ UNIT_TO_M = {0: None, 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1.0}
 WALL_KEYS = ("wall",)
 ROOM_KEYS = ("room", "space", "area")
 
+# Door openings are gaps in the wall linework, so a plain polygonize leaves every
+# room open. Extending each wall end by half a typical door closes those gaps
+# (0.9 m door) without needing door layers.
+DOOR_BRIDGE_M = 0.45
+MIN_ROOM_AREA_M2 = 1.0
+# Wall cavities (between the two lines of a double-line wall) are long, thin faces
+# that can exceed the area filter; rooms are wider than this.
+MIN_ROOM_WIDTH_M = 0.4
+
 
 def _is(layer: str, keys) -> bool:
     return any(k in layer.lower() for k in keys)
@@ -17,6 +28,38 @@ def _is(layer: str, keys) -> bool:
 
 def list_layers(path: str) -> list[str]:
     return [l.dxf.name for l in ezdxf.readfile(path).layers]
+
+
+def _bridged(segs, gap: float = DOOR_BRIDGE_M):
+    """Extend both ends of each segment along its own direction by `gap`."""
+    out = []
+    for a, b in segs:
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        if length == 0:
+            continue
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        out.append(((a[0] - ux * gap, a[1] - uy * gap), (b[0] + ux * gap, b[1] + uy * gap)))
+    return out
+
+
+def _is_room_shaped(poly: Polygon) -> bool:
+    """Reject wall cavities: long thin faces have a small minimum-rectangle side."""
+    rect = poly.minimum_rotated_rectangle
+    coords = list(rect.exterior.coords) if not rect.is_empty else []
+    if len(coords) < 4:
+        return False
+    sides = [math.hypot(coords[i + 1][0] - coords[i][0], coords[i + 1][1] - coords[i][1])
+             for i in range(len(coords) - 1)]
+    return min(sides) >= MIN_ROOM_WIDTH_M
+
+
+def _rooms_from_walls(segs) -> list[Polygon]:
+    """Faces of the (gap-bridged) wall network, minus wall cavities and slivers."""
+    lines = unary_union([LineString(s) for s in _bridged(segs)])
+    return [
+        poly for poly in polygonize(lines)
+        if poly.area >= MIN_ROOM_AREA_M2 and _is_room_shaped(poly)
+    ]
 
 
 def parse_dxf(path: str, wall_layers=None, room_layers=None) -> NormalizedFloorplan:
@@ -64,10 +107,12 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None) -> NormalizedFloorp
 
     inferred = False
     if not room_polys and segs:
-        lines = unary_union([LineString(s) for s in segs])
-        room_polys = [p for p in polygonize(lines) if p.area > 1.0]
+        room_polys = _rooms_from_walls(segs)
         inferred = True
-        warnings.append("No rooms layer; rooms inferred from wall loops (may be inaccurate).")
+        warnings.append(
+            "No rooms layer; rooms inferred from wall loops "
+            "(gaps up to 0.9 m bridged as doors; may be inaccurate)."
+        )
 
     rooms = []
     for i, poly in enumerate(room_polys):

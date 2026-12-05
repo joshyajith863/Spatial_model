@@ -92,7 +92,8 @@ This unblocks queries on real files — right now `rooms` is empty.
       rooms `room_3`, etc. Common Finnish abbreviations expand to English (`OH` → Living Room).
 - [ ] Replace proximity adjacency with **door-gap detection**: a gap in a shared wall = a
       door = a graph edge (more accurate than the 0.3 m guess).
-- [ ] Do the same for DXF via room layers or the same polygonize step.
+- [x] Do the same for DXF via room layers or the same polygonize step: wall ends are extended by
+      0.45 m so door gaps close before `polygonize`; cavities/slivers filtered by width.
 
 **Done when:** `area of kitchen` and `path from X to Y` return correct answers on ≥5 test plans.
 

@@ -135,8 +135,9 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   **Read room labels** button.
 
 ### Known gaps / risks
-- **Rooms are empty on real files.** The DXF parser infers rooms from wall loops, but test
-  files with no room-boundary layer yield 0 rooms. Raster uploads do get rooms (both engines).
+- **DXF rooms need closed wall loops.** The parser now polygonizes wall layers with each wall end
+  extended by 0.45 m, so a normal door opening closes and rooms stop at the door line — but a plan
+  whose walls don't form loops (or a detail/section drawing) still yields no rooms.
 - **Scale is uncalibrated on DXF.** One test DXF parses to a ~1 m footprint — units in the file
   are trusted. Raster plans have real two-point calibration (`/static/calibrate.html`), and
   without it fall back to a wall-thickness estimate flagged in `warnings`.
