@@ -92,6 +92,7 @@ Upload a blueprint file, parse it into a `NormalizedFloorplan`, and store it as 
   | `engine` | `auto` | `auto` = YOLO when a checkpoint exists, else OpenCV · `yolo` = force the model (walls + rooms + doors + windows) · `opencv` = force pure geometry (walls + enclosed regions) |
   | `conf` | `0.25` | YOLO detection confidence (0.05–0.95) |
   | `labels` | `off` | `on` = run PaddleOCR and name rooms during the upload. Slow (~40–110 s/image on CPU), so it is off by default; prefer `POST /{id}/labels` after checking the parse. |
+  | `units` | file `$INSUNITS` | DXF only: `mm`, `cm`, `m`, `in` or `ft` overrides a missing/wrong unit header. A plan footprint outside 2–500 m raises a warning suggesting this. |
 - **Output (200):** `BlueprintSummary`
   ```json
   {
@@ -150,6 +151,16 @@ to the new scale together.
   ```json
   { "pixel_a": [120, 340], "pixel_b": [640, 340], "distance_m": 4.2 }
   ```
+  or give the printed dimension instead of converting it yourself:
+
+  ```json
+  { "pixel_a": [120, 340], "pixel_b": [640, 340], "distance_text": "12'-6\"" }
+  ```
+
+  `distance_text` accepts feet-inches (`12'-6"`, `6"`, `12'-6 1/2"`), metric with a
+  unit (`3500 mm`, `350 cm`, `3.5 m`, `3,5 m`) and bare architectural numbers
+  (`3500` = mm). Ambiguous strings (`12`, `1:100`, `13.6 m²`) are rejected with 422
+  rather than guessing.
 
   `pixel_a`/`pixel_b` are in **source-image pixels** (y-down, as the browser sees them).
   `distance_m` is the real length between the clicked points.
@@ -191,6 +202,22 @@ Assignment rules (conservative — a missed label is cosmetic, a wrong one corru
     (`pip install paddleocr paddlepaddle`).
 
   UI: `/static/calibrate.html` → **Read room labels**.
+
+### `GET /api/blueprints/{blueprint_id}/dimensions`
+OCR the source raster and return the dimension strings that parse to a length
+(Phase 2 follow-up). A printed dimension does not say which line it measures, so this is a
+pick-list: click the two ends of that dimension line, then send the text near it as
+`distance_text` to `/calibrate`.
+
+- **Query param:** `min_confidence` (default `0.5`).
+- **Output (200):**
+  ```json
+  { "image_size": [1826, 1349],
+    "dimensions": [ { "text": "10'-6\"", "value_m": 3.2004,
+                      "confidence": 0.96, "center": [842.0, 511.5] } ] }
+  ```
+- **Errors:** **404** unknown id · **422** DXF source, OCR not installed, or OCR failed.
+  Slow (~40–110 s/image on CPU) — call it only when calibrating.
 
 ### `POST /api/blueprints/ocr`
 Stage 3 of the CV pipeline: OCR a **raster** blueprint for room labels and dimension strings.

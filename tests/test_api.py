@@ -185,6 +185,51 @@ def test_calibrate_requires_a_measurement(tmp_path):
     assert response.status_code == 422
 
 
+def test_calibrate_accepts_a_printed_dimension(tmp_path):
+    body = _upload_plan(tmp_path, 100)
+    response = client.post(
+        f"/api/blueprints/{body['id']}/calibrate",
+        json={"pixel_a": [0, 0], "pixel_b": [200, 0], "distance_text": "1 m"},
+    )
+    assert response.status_code == 200
+    assert response.json()["floorplan"]["pixels_per_meter"] == pytest.approx(200)
+
+
+def test_calibrate_rejects_unreadable_dimension_text(tmp_path):
+    body = _upload_plan(tmp_path)
+    response = client.post(
+        f"/api/blueprints/{body['id']}/calibrate",
+        json={"pixel_a": [0, 0], "pixel_b": [200, 0], "distance_text": "A4"},
+    )
+    assert response.status_code == 422
+    assert "Could not read a length" in response.json()["detail"]
+
+
+def test_dimensions_endpoint_returns_parsed_lengths(tmp_path, monkeypatch):
+    import app.api.blueprints as blueprints_module
+    from app.cv import ocr as ocr_module
+    from app.cv.ocr import OCRResult, TextDetection
+
+    class FakeOCR:
+        def read(self, path):  # noqa: ARG002 - interface match
+            return OCRResult(image_size=(600, 400), detections=[
+                TextDetection(text="10'-6\"", confidence=0.95,
+                              box=[(100, 100), (200, 100), (200, 120), (100, 120)]),
+                TextDetection(text="A4", confidence=0.99,
+                              box=[(0, 0), (20, 0), (20, 10), (0, 10)]),
+            ])
+
+    monkeypatch.setattr(ocr_module, "get_ocr", lambda lang="en": FakeOCR())
+    monkeypatch.setattr(blueprints_module, "ocr_available", lambda: True)
+
+    body = _upload_plan(tmp_path)
+    response = client.get(f"/api/blueprints/{body['id']}/dimensions")
+    assert response.status_code == 200
+    data = response.json()
+    assert [d["text"] for d in data["dimensions"]] == ["10'-6\""]
+    assert data["dimensions"][0]["value_m"] == pytest.approx(3.2004)
+
+
 def test_calibrate_rejects_unknown_blueprint():
     response = client.post(
         "/api/blueprints/nope/calibrate", json={"pixels_per_meter": 50}

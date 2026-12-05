@@ -48,6 +48,24 @@ def ocr_available() -> bool:
     return True
 
 
+def read_floorplan_text(source_path: str | Path):
+    """OCR the source the parser saw; detections are in that image's pixels.
+
+    PaddleOCR reads files, not arrays: hand it a PNG of exactly the page the
+    parser measured. For images this is a copy; for PDFs it is the render.
+    """
+    from app.cv.ocr import get_ocr
+
+    rgb = load_raster(str(source_path))
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="spatial_ocr_") as tmp:
+        page = Path(tmp) / "page.png"
+        if not cv2.imwrite(str(page), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+            raise ValueError("Could not prepare the raster for OCR")
+        return get_ocr().read(str(page))
+
+
 def label_floorplan(
     source_path: str | Path,
     floorplan: NormalizedFloorplan,
@@ -67,20 +85,10 @@ def label_floorplan(
         raise ValueError("No rooms to label - parse a raster plan with rooms first.")
 
     # Heavy imports (torch, paddle) stay out of the API boot path.
-    from app.cv.ocr import get_ocr, label_rooms
+    from app.cv.ocr import label_rooms
 
-    rgb = load_raster(str(source_path))
-    height = int(rgb.shape[0])
-
-    # PaddleOCR reads files, not arrays: hand it a PNG of exactly the page the
-    # parser measured. For images this is a copy; for PDFs it is the render.
-    import tempfile
-
-    with tempfile.TemporaryDirectory(prefix="spatial_ocr_") as tmp:
-        page = Path(tmp) / "page.png"
-        if not cv2.imwrite(str(page), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
-            raise ValueError("Could not prepare the raster for OCR")
-        result = get_ocr().read(str(page))
+    result = read_floorplan_text(source_path)
+    height = int(result.image_size[1])
 
     polygons = {
         room.id: Polygon([(point.x * ppm, height - point.y * ppm) for point in room.polygon])

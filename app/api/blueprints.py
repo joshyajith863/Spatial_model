@@ -15,7 +15,8 @@ from fastapi import APIRouter, UploadFile, File, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from app.cv.labeling import label_floorplan, ocr_available
+from app.cv.dimensions import parse_dimension_m
+from app.cv.labeling import label_floorplan, ocr_available, read_floorplan_text
 from app.cv.pipeline import read_text
 from app.cv.raster import load_raster, parse_raster
 from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
@@ -90,6 +91,11 @@ async def upload_blueprint(
         description="Raster only: run PaddleOCR and name rooms. Slow (~1 min/image "
                     "on CPU), so it is off by default; see POST /{id}/labels.",
     ),
+    units: Literal["mm", "cm", "m", "in", "ft"] | None = Query(
+        None,
+        description="DXF only: override the drawing units when $INSUNITS is missing "
+                    "or wrong. Omit to trust the file.",
+    ),
 ):
     blueprint_id = str(uuid.uuid4())
     # Never trust the client filename for paths: keep basename only so a name
@@ -109,7 +115,7 @@ async def upload_blueprint(
 
     try:
         if suffix == ".dxf":
-            floorplan = parse_dxf(str(dest))
+            floorplan = parse_dxf(str(dest), units=units)
         else:
             floorplan = _parse_raster_plan(str(dest), pixels_per_meter, engine, conf)
     except Exception as exc:
@@ -222,6 +228,7 @@ class CalibrationRequest(BaseModel):
     pixel_a: tuple[float, float] | None = None  # source-image pixels, y-down
     pixel_b: tuple[float, float] | None = None
     distance_m: float | None = None
+    distance_text: str | None = None  # printed dimension, e.g. 12'-6" or 3500
 
 
 @router.post("/{blueprint_id}/calibrate", response_model=BlueprintSummary)
@@ -241,12 +248,21 @@ def calibrate_blueprint(blueprint_id: str, req: CalibrationRequest):
     try:
         if req.pixels_per_meter is not None:
             ppm = req.pixels_per_meter
-        elif req.pixel_a is not None and req.pixel_b is not None and req.distance_m is not None:
-            ppm = pixels_per_meter_from_points(req.pixel_a, req.pixel_b, req.distance_m)
         else:
-            raise ValueError(
-                "Provide pixels_per_meter, or pixel_a + pixel_b + distance_m."
-            )
+            distance_m = req.distance_m
+            if distance_m is None and req.distance_text:
+                distance_m = parse_dimension_m(req.distance_text)
+                if distance_m is None:
+                    raise ValueError(
+                        f"Could not read a length from {req.distance_text!r}. "
+                        "Try 3500, 3.5 m, or 12'-6\"."
+                    )
+            if req.pixel_a is None or req.pixel_b is None or distance_m is None:
+                raise ValueError(
+                    "Provide pixels_per_meter, or pixel_a + pixel_b + "
+                    "distance_m (or distance_text)."
+                )
+            ppm = pixels_per_meter_from_points(req.pixel_a, req.pixel_b, distance_m)
         bp["floorplan"] = rescale_floorplan(floorplan, ppm)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -316,6 +332,59 @@ def run_labels(blueprint_id: str,
         labelled=stats["labelled"],
         unlabelled=stats["rooms"] - stats["labelled"],
     )
+
+
+class DimensionCandidate(BaseModel):
+    text: str
+    value_m: float
+    confidence: float
+    center: tuple[float, float]
+
+
+class DimensionResponse(BaseModel):
+    image_size: tuple[int, int]
+    dimensions: list[DimensionCandidate]
+
+
+@router.get("/{blueprint_id}/dimensions", response_model=DimensionResponse)
+def list_dimensions(blueprint_id: str,
+                    min_confidence: float = Query(0.5, ge=0.05, le=0.99)):
+    """OCR the source and return dimension strings that parse to a length.
+
+    A printed dimension does not say which line it measures, so this is a
+    pick-list for calibration: click the two ends of the dimension, then send the
+    text near that line as `distance_text` to `/calibrate`.
+    """
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    if Path(bp["path"]).suffix.lower() == ".dxf":
+        raise HTTPException(
+            status_code=422,
+            detail="DXF is already in metres; pass ?units=mm|cm|m|in|ft at upload if needed.",
+        )
+    if not ocr_available():
+        raise HTTPException(
+            status_code=422,
+            detail="PaddleOCR is not installed (pip install paddleocr paddlepaddle).",
+        )
+
+    try:
+        result = read_floorplan_text(bp["path"])
+    except Exception as exc:  # noqa: BLE001 - surface OCR/runtime failures as 422
+        raise HTTPException(status_code=422, detail=f"OCR failed: {exc}") from exc
+
+    dimensions = [
+        DimensionCandidate(
+            text=det.text, value_m=value,
+            confidence=det.confidence, center=det.center,
+        )
+        for det in result.detections
+        if det.confidence >= min_confidence
+        and (value := parse_dimension_m(det.text)) is not None
+    ]
+    dimensions.sort(key=lambda candidate: -candidate.confidence)
+    return DimensionResponse(image_size=result.image_size, dimensions=dimensions)
 
 
 @router.post("/{blueprint_id}/confirm")

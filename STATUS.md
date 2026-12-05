@@ -121,7 +121,10 @@ python main.py                               # interactive loader (train / load 
 - [x] A confirmed graph is rebuilt automatically when the scale changes.
 - [x] Safe default: estimate from median wall thickness (assumed 0.20 m), clamped, and always
       flagged in `floorplan.warnings` - so areas are never silently nonsense.
-- [ ] OCR a dimension string (`12'-6"`) and propose the scale automatically.
+- [x] **Printed dimensions** — `app/cv/dimensions.py` parses `12'-6"`, `6"`,
+      `12'-6 1/2"`, `3500`, `350 cm`, `3.5 m`, `3,5 m` into metres (ambiguous strings are
+      rejected, never guessed). `/calibrate` accepts `distance_text`; `GET /{id}/dimensions`
+      returns OCR'd dimension candidates so you can pick the text next to your two clicks.
 
 ### Phase 3 — Rooms and real adjacency  ← blocks queries on real files
 - [x] **First-cut rooms for raster** — enclosed background regions, area-filtered, `inferred=True`.
@@ -225,9 +228,10 @@ python main.py                               # interactive loader (train / load 
       The bundled test DXF is a wall-section detail (~0.8 m), so it legitimately has no rooms.
 - [ ] **Double-line walls** — DXF room faces are bounded by the drawn wall lines, so rooms are
       slightly smaller than the axis-line area; wall cavities are filtered by width.
-- [ ] **Scale is still uncalibrated on DXF** — one test DXF parsed to a ~1 m footprint; units in
-      the file are trusted. Raster plans now have real two-point calibration
-      (`POST /api/blueprints/{id}/calibrate` + `/static/calibrate.html`).
+- [ ] **DXF scale is still trusted unless corrected** — `$INSUNITS` is used as-is; the upload
+      now accepts `?units=mm|cm|m|in|ft` to override it, and a footprint outside 2–500 m raises a
+      warning, but there is no automatic unit inference. Raster plans have real two-point
+      calibration (`POST /api/blueprints/{id}/calibrate` + `/static/calibrate.html`).
 - [ ] **Adjacency falls back to proximity** — with the YOLO engine, edges come from detected
       doors; DXF files and rooms where no door was detected still use the 0.3 m proximity rule.
 - [ ] **Egress exits are provisional** — leaf rooms stand in unless exits are explicitly marked;

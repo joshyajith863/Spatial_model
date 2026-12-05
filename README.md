@@ -84,7 +84,10 @@ Raster plans carry no units, so real-world scale comes from a fallback chain:
 3. Otherwise the parser estimates px/m from median wall thickness (assumed 0.20 m) and flags it
    in `warnings` — never silently wrong.
 
-Still planned: OCR a dimension string (`12'-6"`) and propose the scale automatically.
+Printed dimensions are supported too: `POST .../calibrate` accepts the text itself
+(`12'-6"`, `3500`, `3.5 m`) instead of a converted number, and
+`GET /api/blueprints/{id}/dimensions` lists the dimension strings OCR found so you can pick
+the one next to your two clicks.
 
 ## Academic Foundations
 

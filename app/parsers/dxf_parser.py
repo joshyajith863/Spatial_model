@@ -9,6 +9,7 @@ from app.models import NormalizedFloorplan, Point, Room, Wall
 
 # ezdxf $INSUNITS code -> metres per unit
 UNIT_TO_M = {0: None, 1: 0.0254, 2: 0.3048, 4: 0.001, 5: 0.01, 6: 1.0}
+UNITS_TO_M = {"mm": 0.001, "cm": 0.01, "m": 1.0, "in": 0.0254, "ft": 0.3048}
 WALL_KEYS = ("wall",)
 ROOM_KEYS = ("room", "space", "area")
 
@@ -62,12 +63,19 @@ def _rooms_from_walls(segs) -> list[Polygon]:
     ]
 
 
-def parse_dxf(path: str, wall_layers=None, room_layers=None) -> NormalizedFloorplan:
+def parse_dxf(path: str, wall_layers=None, room_layers=None,
+              units: str | None = None) -> NormalizedFloorplan:
+    """Parse a DXF into metres.
+
+    `units` (mm/cm/m/in/ft) overrides the file's $INSUNITS, for drawings whose
+    header is missing or wrong — the usual cause of a room plan a thousand times
+    too big or too small.
+    """
     doc = ezdxf.readfile(path)
     msp = doc.modelspace()
     warnings: list[str] = []
 
-    scale = UNIT_TO_M.get(doc.header.get("$INSUNITS", 0))
+    scale = UNITS_TO_M.get(units) if units else UNIT_TO_M.get(doc.header.get("$INSUNITS", 0))
     if scale is None:
         scale = 0.001
         warnings.append("DXF has no unit info; assumed millimetres. Verify scale.")
@@ -124,6 +132,13 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None) -> NormalizedFloorp
 
     xs = [p[0] for s in segs for p in s] + [x for r in rooms for pt in r.polygon for x in (pt.x,)]
     ys = [p[1] for s in segs for p in s] + [y for r in rooms for pt in r.polygon for y in (pt.y,)]
+    width, height = max(xs) - min(xs), max(ys) - min(ys)
+    if max(width, height) < 2.0 or max(width, height) > 500.0:
+        warnings.append(
+            f"Plan footprint is {width:.1f} x {height:.1f} m, which looks wrong for a "
+            "building. Check the drawing units and retry the upload with "
+            "?units=mm|cm|m|in|ft."
+        )
     return NormalizedFloorplan(
         source_format="dxf", bounds=(min(xs), min(ys), max(xs), max(ys)),
         walls=[Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])) for a, b in segs],

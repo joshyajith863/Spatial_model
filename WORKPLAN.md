@@ -75,7 +75,9 @@ Nothing here has run outside the authoring sandbox — start here.
 - [x] API accepts that value; parser applies it **before** mesh and graph are built
       (`POST /api/blueprints/{id}/calibrate`, rescales in place via `app/cv/scale.py`).
 - [x] Add a sensible default so the demo never produces a 40-meter bedroom.
-- [ ] Later improvement: OCR a dimension string (`12'-6"`) and propose scale automatically.
+- [x] Later improvement: OCR a dimension string (`12'-6"`) and propose scale automatically.
+      `app/cv/dimensions.py` parses the text; `/calibrate` takes `distance_text`;
+      `GET /api/blueprints/{id}/dimensions` lists what OCR found.
 
 **Done when:** a known room measures within 5% of its true area.
 

@@ -41,6 +41,27 @@ def test_rooms_are_inferred_across_door_gaps(tmp_path):
     assert plan.bounds == (0.0, 0.0, 8.0, 6.0)
 
 
+def test_units_override_and_footprint_warning(tmp_path):
+    """A wrong $INSUNITS is the usual cause of a 1000x-too-big plan."""
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6  # claims metres, coordinates are actually mm
+    doc.layers.add("A-WALL")
+    msp = doc.modelspace()
+    for start, end in [((0, 0), (8000, 0)), ((8000, 0), (8000, 6000)),
+                       ((8000, 6000), (0, 6000)), ((0, 6000), (0, 0))]:
+        msp.add_line(start, end, dxfattribs={"layer": "A-WALL"})
+    path = tmp_path / "mm_plan.dxf"
+    doc.saveas(path)
+
+    wrong = parse_dxf(str(path))
+    assert wrong.bounds[2] > 1000
+    assert any("footprint" in warning for warning in wrong.warnings)
+
+    fixed = parse_dxf(str(path), units="mm")
+    assert fixed.bounds == (0.0, 0.0, 8.0, 6.0)
+    assert not any("footprint" in warning for warning in fixed.warnings)
+
+
 def test_door_bridge_does_not_invent_rooms_without_walls(tmp_path):
     doc = ezdxf.new("R2010")
     doc.header["$INSUNITS"] = 6

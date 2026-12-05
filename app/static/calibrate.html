@@ -89,6 +89,8 @@
           <option value="0.001">mm</option>
         </select>
       </div>
+      <input id="dimensionText" type="text"
+             placeholder="…or the printed dimension, e.g. 12'-6&quot; or 3500" />
 
       <button id="btnApply" class="primary" disabled>Apply calibration</button>
 
@@ -202,7 +204,9 @@
 
     function updateApply() {
       const distance = parseFloat($("distance").value) * parseFloat($("unit").value);
-      $("btnApply").disabled = !(state.id && state.points.length === 2 && distance > 0.05);
+      const typed = $("dimensionText").value.trim().length > 0;
+      $("btnApply").disabled = !(state.id && state.points.length === 2 &&
+                                 (typed || distance > 0.05));
     }
 
     function updateLabelButton() {
@@ -251,18 +255,23 @@
 
     async function applyCalibration() {
       const distance = parseFloat($("distance").value) * parseFloat($("unit").value);
-      if (!(distance > 0.05) || state.points.length !== 2) return;
+      const dimensionText = $("dimensionText").value.trim();
+      if (state.points.length !== 2) return;
+      if (!dimensionText && !(distance > 0.05)) return;
 
       setStatus("Applying…");
       try {
+        const payload = {
+          pixel_a: [state.points[0].x, state.points[0].y],
+          pixel_b: [state.points[1].x, state.points[1].y],
+        };
+        if (dimensionText) payload.distance_text = dimensionText;
+        else payload.distance_m = distance;
+
         const response = await fetch(`/api/blueprints/${state.id}/calibrate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            pixel_a: [state.points[0].x, state.points[0].y],
-            pixel_b: [state.points[1].x, state.points[1].y],
-            distance_m: distance,
-          }),
+          body: JSON.stringify(payload),
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.detail || `calibrate ${response.status}`);
@@ -270,6 +279,7 @@
         state.plan = body.floorplan;
         state.points = [];   // the scale changed: old clicks would compound
         $("distance").value = "";
+        $("dimensionText").value = "";
         layout();
         renderSummary();
         updateApply();
@@ -361,6 +371,7 @@
     };
     $("distance").addEventListener("input", updateApply);
     $("unit").addEventListener("change", updateApply);
+    $("dimensionText").addEventListener("input", updateApply);
     $("btnApply").onclick = applyCalibration;
 
     $("btnLabels").onclick = async () => {
