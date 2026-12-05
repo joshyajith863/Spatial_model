@@ -117,5 +117,6 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         rooms=rooms,
         openings=openings,
         pixels_per_meter=float(pixels_per_meter),
+        exits=list(floorplan.exits),
         warnings=warnings,
     )

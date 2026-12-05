@@ -129,6 +129,9 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
 - **Scale calibration** — `/static/calibrate.html` overlays the parsed walls on the source image,
   takes two clicks + a real distance, and rescales the floorplan, mesh and graph in place
   (areas by the square of the factor).
+- **Verification edits** — `PATCH /api/blueprints/{id}` renames/deletes rooms, removes wrong
+  door/window detections, and marks exits; a confirmed graph is rebuilt so queries reflect the
+  corrections immediately. All ids are validated before anything is applied.
 - **Room labels (OCR)** — `POST /api/blueprints/{id}/labels` (or `?labels=on` at upload) runs
   PaddleOCR on the source raster and names rooms. Text inside a polygon names it; text on the
   wall line is rescued within 0.35 m; dimension strings/paper sizes are rejected; duplicate

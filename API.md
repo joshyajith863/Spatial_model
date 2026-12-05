@@ -60,6 +60,7 @@ The single intermediate representation every parser converges to.
 | `rooms` | `Room[]` | may be empty (rooms not yet inferred — see Phase 3) |
 | `openings` | `Opening[]` | doors/windows; empty unless the YOLO engine ran |
 | `pixels_per_meter` | float \| null | raster only: the px/m the image was measured at (drives `/calibrate`); null for DXF/sample |
+| `exits` | `string[]` | room ids the user marked as building exits (via `PATCH`); egress prefers them over the leaf-room guess |
 | `warnings` | `string[]` | parser caveats |
 
 ---
@@ -219,6 +220,28 @@ pick-list: click the two ends of that dimension line, then send the text near it
 - **Errors:** **404** unknown id · **422** DXF source, OCR not installed, or OCR failed.
   Slow (~40–110 s/image on CPU) — call it only when calibrating.
 
+### `PATCH /api/blueprints/{blueprint_id}`
+Human verification edits (Phase 5): rename or delete detected rooms, drop a wrong door/window
+detection, and mark which rooms are building exits. Edits land on the draft floorplan and, if
+the blueprint is already confirmed, the graph is rebuilt immediately so queries see them. All
+ids/indexes are validated **before** anything is applied, so a bad edit cannot half-apply.
+
+- **Input (JSON):** every field optional
+  ```json
+  {
+    "rooms": [ { "id": "room_3", "label": "Kitchen" },
+               { "id": "room_7", "delete": true } ],
+    "delete_openings": [2],
+    "exits": ["room_0"]
+  }
+  ```
+  `delete_openings` indexes into `floorplan.openings`. `exits` replaces the exit set (send `[]`
+  to clear it); the egress check stops guessing leaf rooms once any exit is marked.
+- **Output (200):** `BlueprintSummary` with the edited `floorplan`; `warnings` gains a
+  `Manual edits: …` line.
+- **Errors:** **404** unknown id · **409** no parsed floorplan · **422** unknown room id,
+  opening index out of range, or an exit naming a deleted/unknown room.
+
 ### `POST /api/blueprints/ocr`
 Stage 3 of the CV pipeline: OCR a **raster** blueprint for room labels and dimension strings.
 Returns text + confidence + pixel-space boxes so the verification overlay can draw them
@@ -351,7 +374,6 @@ These are **not implemented yet**; they document the intended contract so client
 | Phase | Method & path | Purpose | Likely input → output |
 |---|---|---|---|
 | 4 | `GET /api/blueprints/{id}/openings` | Door/window openings detected from gaps and symbols. | — → `Opening[]` |
-| 5 | `PATCH /api/blueprints/{id}` | Human verification edits: rename/delete rooms, correct doors, mark exits, set `north_offset_deg`. | edit ops → updated graph |
 | 6 | `GET /api/blueprints/{id}/hud` | 2D HUD overlay payload: highlighted path/room over the source image for the last query. | — → overlay JSON |
 | 8 | `GET /api/blueprints/{id}/glb` | Convenience alias returning the GLB bytes for a confirmed blueprint directly (vs. the `/api/mesh` POST round-trip). | — → GLB bytes |
 | 9 | `GET /api/blueprints/{id}/egress` | SDG-11 egress report: distance to nearest exit, door widths below threshold, cited rule basis. | — → report JSON |

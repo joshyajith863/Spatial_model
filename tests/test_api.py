@@ -237,6 +237,104 @@ def test_calibrate_rejects_unknown_blueprint():
     assert response.status_code == 404
 
 
+# --- Human verification edits (Phase 5) -------------------------------------
+def test_patch_renames_a_room_and_rebuilds_the_graph(tmp_path):
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+
+    response = client.patch(
+        f"/api/blueprints/{blueprint_id}",
+        json={"rooms": [{"id": "room_0", "label": "Kitchen"}]},
+    )
+    assert response.status_code == 200
+    floorplan = response.json()["floorplan"]
+    assert next(r for r in floorplan["rooms"] if r["id"] == "room_0")["label"] == "Kitchen"
+    assert any("Manual edits" in w for w in floorplan["warnings"])
+
+    query = client.post(
+        "/api/query/",
+        json={"blueprint_id": blueprint_id, "text": "area of the kitchen"},
+    )
+    assert query.status_code == 200
+    assert query.json()["result"]["room"] == "room_0"
+
+
+def test_patch_deletes_a_room_from_floorplan_and_graph(tmp_path):
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+
+    response = client.patch(
+        f"/api/blueprints/{blueprint_id}",
+        json={"rooms": [{"id": "room_1", "delete": True}]},
+    )
+    assert response.status_code == 200
+    assert all(r["id"] != "room_1" for r in response.json()["floorplan"]["rooms"])
+    assert "room_1" not in store.get(blueprint_id).graph.nodes
+
+
+def test_patch_marks_exits_and_egress_uses_them(tmp_path):
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+
+    response = client.patch(
+        f"/api/blueprints/{blueprint_id}",
+        json={"exits": ["room_0"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["floorplan"]["exits"] == ["room_0"]
+
+    assert client.post(f"/api/blueprints/{blueprint_id}/confirm").status_code == 200
+    result = store.get(blueprint_id).check_egress("room_1")
+    assert result["provisional_exits"] is False
+    assert result["path"][-1] == "room_0"
+
+
+def test_patch_removes_a_wrong_opening(tmp_path):
+    from app.api.blueprints import BLUEPRINTS
+    from app.models import Opening, Point
+
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    BLUEPRINTS[blueprint_id]["floorplan"].openings = [
+        Opening(kind="door", start=Point(x=3.0, y=2.0),
+                end=Point(x=3.0, y=2.9), width_m=0.9)
+    ]
+
+    response = client.patch(
+        f"/api/blueprints/{blueprint_id}",
+        json={"delete_openings": [0]},
+    )
+    assert response.status_code == 200
+    assert response.json()["floorplan"]["openings"] == []
+
+
+def test_patch_validates_ids_and_indexes(tmp_path):
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+
+    unknown_room = client.patch(
+        f"/api/blueprints/{blueprint_id}",
+        json={"rooms": [{"id": "nope", "label": "X"}]},
+    )
+    assert unknown_room.status_code == 422
+
+    bad_index = client.patch(
+        f"/api/blueprints/{blueprint_id}", json={"delete_openings": [5]}
+    )
+    assert bad_index.status_code == 422
+
+    unknown_exit = client.patch(
+        f"/api/blueprints/{blueprint_id}", json={"exits": ["nope"]}
+    )
+    assert unknown_exit.status_code == 422
+
+
+def test_patch_rejects_unknown_blueprint():
+    assert client.patch("/api/blueprints/nope", json={}).status_code == 404
+
+
 def test_source_image_is_served_for_overlay(tmp_path):
     body = _upload_plan(tmp_path)
     response = client.get(f"/api/blueprints/{body['id']}/image")

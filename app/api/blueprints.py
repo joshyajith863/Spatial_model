@@ -387,6 +387,100 @@ def list_dimensions(blueprint_id: str,
     return DimensionResponse(image_size=result.image_size, dimensions=dimensions)
 
 
+class RoomEdit(BaseModel):
+    id: str
+    label: str | None = None
+    delete: bool = False
+
+
+class BlueprintEdits(BaseModel):
+    """Human verification edits applied before (or after) confirm."""
+
+    rooms: list[RoomEdit] = []
+    delete_openings: list[int] = []  # indexes into floorplan.openings
+    exits: list[str] | None = None   # room ids; replaces the exit set
+
+
+@router.patch("/{blueprint_id}", response_model=BlueprintSummary)
+def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
+    """Apply verification edits: rename/delete rooms, drop wrong doors, mark exits.
+
+    This is the editing step the confirm flow was missing (Phase 5): corrections
+    are made on the draft floorplan, then `/confirm` builds the graph from it. A
+    confirmed graph is rebuilt immediately so queries see the edits.
+    """
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+
+    rooms_by_id = {room.id: room for room in floorplan.rooms}
+
+    # Validate everything before mutating, so a bad edit cannot half-apply.
+    unknown = [edit.id for edit in edits.rooms if edit.id not in rooms_by_id]
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown room id(s) {unknown}; known: {sorted(rooms_by_id)}",
+        )
+    if edits.delete_openings and any(
+        index < 0 or index >= len(floorplan.openings) for index in edits.delete_openings
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Opening index out of range; blueprint has "
+                   f"{len(floorplan.openings)} openings.",
+        )
+    deleted = {edit.id for edit in edits.rooms if edit.delete}
+    if edits.exits is not None:
+        remaining = set(rooms_by_id) - deleted
+        unknown_exits = [room_id for room_id in edits.exits if room_id not in remaining]
+        if unknown_exits:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown exit room id(s) {unknown_exits}; known: {sorted(remaining)}",
+            )
+
+    renamed = 0
+    for edit in edits.rooms:
+        if edit.delete:
+            continue
+        if edit.label is not None:
+            rooms_by_id[edit.id].label = edit.label.strip() or None
+            renamed += 1
+
+    if deleted:
+        floorplan.rooms = [room for room in floorplan.rooms if room.id not in deleted]
+        floorplan.exits = [room_id for room_id in floorplan.exits if room_id not in deleted]
+
+    drop = set(edits.delete_openings)
+    removed_openings = len(drop)
+    if drop:
+        floorplan.openings = [
+            opening for index, opening in enumerate(floorplan.openings)
+            if index not in drop
+        ]
+
+    if edits.exits is not None:
+        floorplan.exits = list(dict.fromkeys(edits.exits))
+
+    floorplan.warnings.append(
+        f"Manual edits: renamed {renamed}, deleted {len(deleted)} room(s), "
+        f"removed {removed_openings} opening(s), exits {floorplan.exits or 'not set'}."
+    )
+
+    if bp.get("graph") is not None:
+        bp["graph"] = build_skg(floorplan)
+        store.save(blueprint_id, bp["graph"])
+
+    return BlueprintSummary(
+        id=blueprint_id, filename=bp["filename"], status=bp["status"],
+        floorplan=floorplan,
+    )
+
+
 @router.post("/{blueprint_id}/confirm")
 def confirm_blueprint(blueprint_id: str):
     """Lock the (possibly human-corrected) draft graph in as ground truth:

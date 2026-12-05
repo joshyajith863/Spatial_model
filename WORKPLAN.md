@@ -120,7 +120,9 @@ This is what makes the "deterministic" claim honest — it moves the trust bound
 point a person has checked.
 
 - [ ] Overlay detected walls/rooms on the original image in a canvas.
-- [ ] Let the user rename/delete rooms, flag wrong doors, and re-click the scale.
+- [x] Let the user rename/delete rooms, flag wrong doors, and re-click the scale — the API side
+      is `PATCH /api/blueprints/{id}` (rooms, `delete_openings`, `exits`) plus `/calibrate`; the
+      canvas editor that calls it is still open.
 - [ ] **Confirm** button locks the graph; queries are only allowed on confirmed graphs.
 - [ ] Log corrections to disk (free training data later).
 
@@ -131,8 +133,8 @@ point a person has checked.
 - [ ] Wire Ollama with a small instruct model as the translator; keep the rule-based parser
       as a fallback when the model fails or is offline.
 - [ ] Fuzzy-match room names with `rapidfuzz` ("the kitchen", "kitchen", "Kitchenette").
-- [ ] Tag exits explicitly (user marks them during verification) instead of treating leaf
-      nodes as exits.
+- [x] Tag exits explicitly (user marks them during verification) instead of treating leaf
+      rooms as exits; `PATCH /api/blueprints/{id}` sets `exits`.
 - [ ] Draw the returned path on a 2D HUD over the plan.
 - [ ] Optional: speech-to-text via the browser Web Speech API (a few lines on top).
 

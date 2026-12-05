@@ -165,15 +165,19 @@ python main.py                               # interactive loader (train / load 
 
 ### Phase 5 — Human verification UI
 - [ ] Canvas overlay of detected walls/rooms on the source image.
-- [ ] Rename/delete rooms, flag wrong doors, re-click scale.
-- [ ] **Confirm** gates queries (endpoint exists; the *editing* step does not).
+- [x] **Editing API** — `PATCH /api/blueprints/{id}` renames/deletes rooms, removes wrong
+      door/window detections and marks exits (validated up front; confirmed graph rebuilt).
+      The canvas editor that calls it is still open.
+- [x] **Confirm** gates queries and now has an editing step before it (`PATCH`, then
+      `/confirm` builds the graph from the corrected floorplan).
 - [ ] Log corrections to disk.
 
 ### Phase 6 — Query layer upgrade
 - [ ] Wire Ollama as the translator (code exists; **untested against a live Ollama**).
 - [ ] Fuzzy room matching via `rapidfuzz`.
-- [ ] Tag exits explicitly during verification instead of leaf-node fallback.
 - [ ] Draw the returned path on a 2D HUD over the plan.
+- [x] Tag exits explicitly during verification (`PATCH … {"exits": [...]}`) instead of
+      treating leaf rooms as exits; leaf rooms remain a provisional fallback.
 - [ ] Optional: browser Web Speech API for speech-to-text.
 
 ---

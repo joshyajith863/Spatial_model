@@ -53,6 +53,9 @@ class NormalizedFloorplan(BaseModel):
     # Raster only: the px/m the image was measured at. Lets the API rescale the
     # whole plan when the user calibrates it (no re-parse, no model run).
     pixels_per_meter: float | None = None
+    # Room ids the user marked as building exits. Egress prefers these over the
+    # leaf-room guess in SpatialKnowledgeGraph.check_egress.
+    exits: list[str] = []
     warnings: list[str] = []
 
 

@@ -21,6 +21,10 @@ def build_skg(floorplan: NormalizedFloorplan, touch_tolerance: float = 0.3,
         if len(room.polygon) >= 3:
             skg.add_room(room.id, Polygon([(p.x, p.y) for p in room.polygon]), label=room.label)
 
+    for room_id in floorplan.exits:
+        if room_id in skg.room_geometry:
+            skg.mark_exit(room_id)
+
     linked: set[str] = set()
     for opening in floorplan.openings:
         if opening.kind != "door":
