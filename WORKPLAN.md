@@ -207,6 +207,11 @@ Given a plan, a lat/lon, and a north angle, report where the house gains unwante
 it wastes daylight, and where ventilation is weak, then rank fixes that cut cooling and
 lighting energy. **Every number comes from deterministic code; the LLM only explains them.**
 
+> **Shipped (minimal):** `POST /api/site/report` (latitude + north offset only) computes
+> window orientation per façade, window-to-floor ratio per room, summer-noon sun height, and a
+> cross-ventilation spread check, with every rule of thumb listed in `basis`. Still not built:
+> longitude/hourly sun paths, energy and shading models, construction presets, ranked fixes.
+
 **Inputs**
 
 | Input | Source | Default if missing |

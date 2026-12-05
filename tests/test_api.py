@@ -402,6 +402,45 @@ def test_viewer_loads_vendored_three_assets():
     assert len(response.content) > 1_000_000
 
 
+# --- Site screening ----------------------------------------------------------
+def test_site_report_needs_window_openings(tmp_path):
+    body = _upload_plan(tmp_path)
+    response = client.post(
+        "/api/site/report", json={"blueprint_id": body["id"], "latitude": 55}
+    )
+    assert response.status_code == 422
+    assert "No windows" in response.json()["detail"]
+
+
+def test_site_report_screens_a_window(tmp_path):
+    from app.api.blueprints import BLUEPRINTS
+    from app.models import Opening
+
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    floorplan = BLUEPRINTS[blueprint_id]["floorplan"]
+    wall = floorplan.walls[0]
+    floorplan.openings = [
+        Opening(kind="window", start=wall.start, end=wall.end, width_m=1.2, wall_index=0)
+    ]
+
+    response = client.post(
+        "/api/site/report",
+        json={"blueprint_id": blueprint_id, "latitude": 55, "north_offset_deg": 0},
+    )
+    assert response.status_code == 200
+    report = response.json()
+    assert len(report["windows"]) == 1
+    assert report["summer_noon_altitude_deg"] == pytest.approx(58.4, abs=0.1)
+    assert report["basis"]
+    assert any(finding["category"] == "north_assumed" for finding in report["findings"])
+
+
+def test_site_report_rejects_unknown_blueprint():
+    response = client.post("/api/site/report", json={"blueprint_id": "nope", "latitude": 55})
+    assert response.status_code == 404
+
+
 def test_source_image_is_served_for_overlay(tmp_path):
     body = _upload_plan(tmp_path)
     response = client.get(f"/api/blueprints/{body['id']}/image")

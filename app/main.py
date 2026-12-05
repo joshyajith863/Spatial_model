@@ -17,7 +17,7 @@ from fastapi.openapi.docs import (
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import blueprints, mesh, query
+from app.api import blueprints, mesh, query, site
 
 app = FastAPI(
     title="Spatial Copilot",
@@ -40,6 +40,7 @@ app.add_middleware(
 app.include_router(blueprints.router, prefix="/api/blueprints", tags=["blueprints"])
 app.include_router(query.router, prefix="/api/query", tags=["query"])
 app.include_router(mesh.router, prefix="/api/mesh", tags=["mesh"])
+app.include_router(site.router, prefix="/api/site", tags=["site"])
 
 # Serves generated GLB files / HUD assets to the WebXR frontend.
 app.mount("/static", StaticFiles(directory="app/static"), name="static")

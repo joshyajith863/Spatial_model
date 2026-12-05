@@ -226,8 +226,11 @@ python main.py                               # interactive loader (train / load 
       No code numbers are invented.
 - [x] **GLB alias** — `GET /api/blueprints/{id}/glb` returns the extruded floorplan directly
       as `model/gltf-binary`, rebuilt per call so edits show up immediately.
-- [ ] **Phase 10 — daylight / ventilation / solar screening** — spec written, not started
-      (needs Phases 3 + 4 first).
+- [x] **Phase 10 — daylight / ventilation / solar screening (minimal)** — `POST /api/site/report`
+      is deterministic and assumption-labelled: façade orientation from each window's wall
+      normal + north offset, window-to-floor ratio per room, summer-noon altitude from latitude,
+      and a cross-ventilation spread check. It is a screening proxy — no energy, shading, hourly
+      sun paths, roof/wall properties, or longitude.
 - [ ] **Sustainability Advisor** — deferred spec in `WORKPLAN.md` appendix; ship rule-based
       first, LLM phrasing later.
 

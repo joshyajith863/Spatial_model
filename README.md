@@ -138,6 +138,10 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   assumption as one (graph hops and centroid distances are proxies, not walking distances).
 - **GLB alias** — `GET /api/blueprints/{id}/glb` returns the extruded plan directly as
   `model/gltf-binary`, rebuilt per call so verification edits are reflected.
+- **Site screening** — `POST /api/site/report` (latitude + north offset) reports window
+  orientation per façade, window-to-floor ratio per room, summer-noon sun height, and a
+  cross-ventilation check. Every threshold is labelled a rule of thumb in `basis`; it is a
+  proxy, not an energy/daylight simulation.
 - **Room labels (OCR)** — `POST /api/blueprints/{id}/labels` (or `?labels=on` at upload) runs
   PaddleOCR on the source raster and names rooms. Text inside a polygon names it; text on the
   wall line is rescued within 0.35 m; dimension strings/paper sizes are rejected; duplicate
@@ -162,7 +166,11 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   (hand sketches, heavy hatching) score worse than the OpenCV path — use `?engine=opencv`.
 - **Openings come only from the YOLO engine.** Doors/windows are cut into the GLB walls
   (`include_openings`, default on) with a sill under windows and a lintel above both; DXF and
-  OpenCV uploads have no `openings`, so their walls stay solid.
+  OpenCV uploads have no `openings`, so their walls stay solid — and `/api/site/report` needs
+  windows, so it only works on YOLO raster uploads.
+- **Site screening is a proxy.** `POST /api/site/report` computes orientation, glazing ratios,
+  summer-noon altitude and a ventilation spread; it is not an energy/daylight simulation, it
+  uses latitude only, and every threshold is a stated rule of thumb.
 - **OCR labels are only as good as the drawing and the room polygons.** Very small, rotated or
   stylised text can be missed (a plan with no printed text correctly yields zero labels), and a
   label is assigned to whichever detected room contains it — if rooms were merged or missed,

@@ -390,6 +390,46 @@ Accept a natural-language (or transcribed voice) command, translate it into one 
 
 ---
 
+## Site screening (`/api/site`)
+
+### `POST /api/site/report`
+Deterministic screening (WORKPLAN Phase 10, minimal): per-window compass orientation
+(from each window's matched wall + a north offset), glazing and window-to-floor ratio per
+room, summer-noon sun height from latitude, and a cross-ventilation check. **No LLM and no
+invented code numbers** — every limit is stated as a rule of thumb in `basis`.
+
+Requires window openings, so it works on YOLO raster uploads (DXF/OpenCV plans have none).
+
+- **Input (JSON):**
+  ```json
+  { "blueprint_id": "…", "latitude": 55.0,
+    "north_offset_deg": 0.0, "sill_m": 0.9, "head_m": 2.1 }
+  ```
+  - `latitude` (required, −90…90) — the only site coordinate used; longitude would shift
+    clock time, which this proxy does not model.
+  - `north_offset_deg` — rotate plan `+y` to true north (clockwise). Omitted/0 adds an
+    `north_assumed` info finding.
+  - `sill_m` / `head_m` — assumed window heights (glazing area = width × (head − sill)).
+- **Output (200):**
+  ```json
+  { "blueprint_id": "…", "latitude": 55.0, "north_offset_deg": 0.0,
+    "sill_m": 0.9, "head_m": 2.1, "summer_noon_altitude_deg": 58.4,
+    "windows": [ { "index": 4, "room_id": "room_3", "bearing_deg": 180.0,
+                   "sector": "S", "width_m": 1.6, "area_m2": 1.92 } ],
+    "rooms": [ { "room_id": "room_3", "label": "Living", "floor_area_m2": 18.4,
+                 "glazing_area_m2": 1.92, "window_to_floor": 0.104,
+                 "sectors": ["S"] } ],
+    "findings": [ { "severity": "warning", "category": "summer_sun_south",
+                    "message": "Summer noon sun stands 58° high: …", "room_id": null } ],
+    "basis": [ "Window height is assumed 0.9 m sill to 2.1 m head; …" ] }
+  ```
+  Findings are ranked warnings-first. `approx` values are explicit proxies:
+  no energy, shading, or HVAC numbers are produced.
+- **Errors:** **404** unknown id · **409** no parsed floorplan · **422** no windows, or
+  invalid latitude/heights.
+
+---
+
 ## Static assets (`/static`)
 
 Mounted from `app/static/`. Notable paths:
@@ -410,4 +450,3 @@ These are **not implemented yet**; they document the intended contract so client
 | Phase | Method & path | Purpose | Likely input → output |
 |---|---|---|---|
 | 4 | `GET /api/blueprints/{id}/openings` | Door/window openings detected from gaps and symbols. | — → `Opening[]` |
-| 10 | `POST /api/site/report` | Site-aware daylight / ventilation / solar-screening report from lat/lon + north angle (see `WORKPLAN.md`, Phase 10). | site record → ranked findings |
