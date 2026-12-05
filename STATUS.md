@@ -215,9 +215,11 @@ python main.py                               # interactive loader (train / load 
       `--save-period 5`, and only resume from an unstripped `last.pt` (27 MB, not 5.7 MB).
 - [x] **`python main.py inspect`** — prints epoch / run dir / metrics straight from a `.pt`,
       so a checkpoint downloaded from Drive can be identified before trusting it.
-- [ ] **HTTPS for WebXR** — `mkcert` setup, do it in week 1, not on demo day
-      (`navigator.xr` is undefined on insecure origins).
-- [ ] **Vendor Three.js** — viewer still pulls from jsDelivr CDN.
+- [x] **HTTPS for WebXR** — `python main.py serve --certfile cert.pem --keyfile key.pem`
+      (uvicorn TLS); the banner prints `https://` URLs. The cert itself still comes from
+      `mkcert` (see README) — a phone won't trust a self-signed one without its root CA.
+- [x] **Vendor Three.js** — `app/static/vendor/three/` (three.module.js + GLTFLoader,
+      OrbitControls, VRButton, BufferGeometryUtils); the import map is local, no CDN.
 - [x] **SDG-11 egress report** — `GET /api/blueprints/{id}/egress` returns per-room route to
       the nearest exit (graph hops + straight-line centroid proxy), doors narrower than a
       caller threshold, and a `basis` list that labels every assumption as an assumption.

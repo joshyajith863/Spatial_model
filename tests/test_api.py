@@ -384,6 +384,24 @@ def test_egress_report_routes_every_room(tmp_path):
     assert any("assumption" in line for line in report["basis"])
 
 
+def test_viewer_loads_vendored_three_assets():
+    from pathlib import Path
+
+    html = Path("app/static/viewer.html").read_text(encoding="utf-8")
+    assert "cdn.jsdelivr" not in html
+    assert '"/static/vendor/three/three.module.js"' in html
+
+    vendor = Path("app/static/vendor/three")
+    for relative in ("three.module.js", "addons/loaders/GLTFLoader.js",
+                     "addons/controls/OrbitControls.js", "addons/webxr/VRButton.js",
+                     "addons/utils/BufferGeometryUtils.js"):
+        assert (vendor / relative).is_file(), relative
+
+    response = client.get("/static/vendor/three/three.module.js")
+    assert response.status_code == 200
+    assert len(response.content) > 1_000_000
+
+
 def test_source_image_is_served_for_overlay(tmp_path):
     body = _upload_plan(tmp_path)
     response = client.get(f"/api/blueprints/{body['id']}/image")

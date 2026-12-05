@@ -267,9 +267,8 @@ choco install mkcert          # or: winget install mkcert   (Windows)
 mkcert -install
 mkcert 192.168.x.x localhost  # your actual LAN IP + localhost
 
-# 2. Run uvicorn over TLS:
-uvicorn app.main:app --host 0.0.0.0 --port 8000 \
-  --ssl-certfile cert.pem --ssl-keyfile key.pem
+# 2. Run the server over TLS (uvicorn flags are passed through):
+python main.py serve --certfile cert.pem --keyfile key.pem
 ```
 
 The phone must trust the cert — AirDrop `rootCA.pem` to an iOS device and enable it under
@@ -281,10 +280,9 @@ URL but needs internet; prefer `mkcert` on a local-only network.
 - All presenting devices must be on the **same Wi-Fi** — this won't work across networks or
   on mobile data. Some corporate/campus/guest networks block device-to-device traffic; a
   phone hotspot or home router is most reliable.
-- The 3D viewer pulls Three.js from the jsDelivr CDN. If the demo network blocks external
-  CDNs (the same reason Swagger UI is vendored locally), download `three.module.js`,
-  `GLTFLoader.js`, `OrbitControls.js`, and `VRButton.js` into `app/static/vendor/three/` and
-  point the import map in `viewer.html` at them.
+- The 3D viewer no longer depends on a CDN: Three.js and its addons are vendored under
+  `app/static/vendor/three/` and loaded via the import map in `viewer.html`. Keep that folder
+  in the repo (or re-download the same pinned version) when deploying.
 
 ### Repo gotcha: stale `__pycache__` after branch switches
 We were once bitten by a "missing" parser that wasn't — after switching branches, git removed

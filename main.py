@@ -672,7 +672,8 @@ def lan_ip() -> str:
 
 
 def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
-          open_browser: bool = False) -> int:
+          open_browser: bool = False, ssl_certfile: str | None = None,
+          ssl_keyfile: str | None = None) -> int:
     static_dir = ROOT / "app" / "static"
     if not static_dir.exists():
         print(f"  ! app/static not found at {static_dir}")
@@ -680,25 +681,34 @@ def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
     if not _has_module("uvicorn"):
         print("  ! uvicorn is not installed for this interpreter.")
         return 1
+    if bool(ssl_certfile) != bool(ssl_keyfile):
+        print("  ! HTTPS needs both --certfile and --keyfile.")
+        return 1
 
+    scheme = "https" if ssl_certfile else "http"
     banner("Host - Spatial Copilot API + WebXR viewer")
     local = "127.0.0.1"
     ips = [ip for ip in (local, lan_ip()) if ip]
     for ip in dict.fromkeys(ips):
-        print(f"  viewer : http://{ip}:{port}/")
-        print(f"  calibrate: http://{ip}:{port}/static/calibrate.html")
-        print(f"  docs   : http://{ip}:{port}/docs")
-        print(f"  health : http://{ip}:{port}/health")
-    print(f"\n  host={host} port={port} reload={reload}")
+        print(f"  viewer : {scheme}://{ip}:{port}/")
+        print(f"  calibrate: {scheme}://{ip}:{port}/static/calibrate.html")
+        print(f"  docs   : {scheme}://{ip}:{port}/docs")
+        print(f"  health : {scheme}://{ip}:{port}/health")
+    print(f"\n  host={host} port={port} reload={reload} scheme={scheme}")
+    if not ssl_certfile:
+        print("  phones need HTTPS for WebXR: pass --certfile cert.pem --keyfile key.pem")
     print("  Ctrl+C to stop.\n", flush=True)
 
     if open_browser:
-        threading.Timer(1.5, lambda: webbrowser.open(f"http://{local}:{port}/")).start()
+        threading.Timer(1.5, lambda: webbrowser.open(f"{scheme}://{local}:{port}/")).start()
 
     import uvicorn
 
     try:
-        uvicorn.run("app.main:app", host=host, port=int(port), reload=bool(reload))
+        uvicorn.run(
+            "app.main:app", host=host, port=int(port), reload=bool(reload),
+            ssl_certfile=ssl_certfile or None, ssl_keyfile=ssl_keyfile or None,
+        )
     except KeyboardInterrupt:
         print("\n  server stopped.")
     except OSError as exc:
@@ -973,6 +983,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--port", type=int, default=8000)
     serve_p.add_argument("--reload", action="store_true")
     serve_p.add_argument("--open", action="store_true", help="open the viewer in a browser")
+    serve_p.add_argument("--certfile", default=None,
+                         help="TLS certificate (PEM). HTTPS is required for WebXR on a phone.")
+    serve_p.add_argument("--keyfile", default=None, help="TLS private key (PEM)")
 
     sub.add_parser("download", help="download the pretrained UNet weights")
     sub.add_parser("check", help="show environment / dataset status")
@@ -1013,7 +1026,8 @@ def main(argv: list[str] | None = None) -> int:
             return load_yolo(args.weights, args.image, args.device, args.conf)
         return load_segmenter(device=args.device, image=args.image)
     if args.command == "serve":
-        return serve(host=args.host, port=args.port, reload=args.reload, open_browser=args.open)
+        return serve(host=args.host, port=args.port, reload=args.reload, open_browser=args.open,
+                     ssl_certfile=args.certfile, ssl_keyfile=args.keyfile)
     if args.command == "inspect":
         return inspect_checkpoint(args.paths)
     if args.command == "download":
