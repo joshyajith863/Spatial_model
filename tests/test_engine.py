@@ -31,6 +31,25 @@ def test_unknown_room_lists_known(skg):
         skg.compute_area("garage")
 
 
+def test_fuzzy_resolves_a_typo(skg):
+    assert skg.resolve_room("kichen") == "kitchen"
+
+
+def test_fuzzy_does_not_confuse_near_names(skg):
+    # "bathroom" -> "bedroom" scores 0.80, under the 0.85 cutoff: must stay unknown.
+    with pytest.raises(ValueError, match="Unknown room"):
+        skg.resolve_room("bathroom")
+
+
+def test_fuzzy_ambiguity_is_reported():
+    g = SpatialKnowledgeGraph()
+    g.add_room("a", Polygon([(0, 0), (1, 0), (1, 1)]), label="Living Room")
+    g.add_room("b", Polygon([(2, 0), (3, 0), (3, 1)]), label="Living Room 2")
+    g.add_room("c", Polygon([(4, 0), (5, 0), (5, 1)]), label="Dining")
+    with pytest.raises(ValueError, match="Ambiguous"):
+        g.resolve_room("living rom")
+
+
 def test_no_path():
     g = SpatialKnowledgeGraph()
     g.add_room("a", Polygon([(0, 0), (1, 0), (1, 1)]))

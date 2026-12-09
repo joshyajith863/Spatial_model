@@ -441,6 +441,38 @@ def test_site_report_rejects_unknown_blueprint():
     assert response.status_code == 404
 
 
+# --- Openings + correction log ----------------------------------------------
+def test_openings_endpoint_returns_detected_openings(tmp_path):
+    from app.api.blueprints import BLUEPRINTS
+    from app.models import Opening, Point
+
+    body = _upload_plan(tmp_path)
+    blueprint_id = body["id"]
+    BLUEPRINTS[blueprint_id]["floorplan"].openings = [
+        Opening(kind="door", start=Point(x=1, y=1), end=Point(x=1, y=1.9), width_m=0.9)
+    ]
+
+    response = client.get(f"/api/blueprints/{blueprint_id}/openings")
+    assert response.status_code == 200
+    assert [opening["kind"] for opening in response.json()] == ["door"]
+    assert client.get("/api/blueprints/nope/openings").status_code == 404
+
+
+def test_patch_logs_corrections_to_disk(tmp_path, monkeypatch):
+    import app.corrections as corrections
+
+    monkeypatch.setattr(corrections, "LOG_DIR", tmp_path / "corrections")
+    body = _upload_plan(tmp_path)
+    response = client.patch(
+        f"/api/blueprints/{body['id']}",
+        json={"rooms": [{"id": "room_0", "label": "Kitchen"}]},
+    )
+    assert response.status_code == 200
+
+    log = (tmp_path / "corrections" / f"{body['id']}.jsonl").read_text(encoding="utf-8")
+    assert '"label": "Kitchen"' in log
+
+
 def test_source_image_is_served_for_overlay(tmp_path):
     body = _upload_plan(tmp_path)
     response = client.get(f"/api/blueprints/{body['id']}/image")

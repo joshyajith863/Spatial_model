@@ -8,6 +8,7 @@ is pure, testable graph/geometry logic.
 """
 
 import networkx as nx
+from difflib import get_close_matches
 
 
 class SpatialKnowledgeGraph:
@@ -49,10 +50,25 @@ class SpatialKnowledgeGraph:
         ]
         if len(matches) == 1:
             return matches[0]
-        if not matches:
-            known = ", ".join(sorted(self.graph.nodes)) or "none"
-            raise ValueError(f"Unknown room '{name}'. Known rooms: {known}")
-        raise ValueError(f"Ambiguous room '{name}': could be {', '.join(sorted(matches))}")
+        if matches:
+            raise ValueError(f"Ambiguous room '{name}': could be {', '.join(sorted(matches))}")
+
+        # Fuzzy fallback for typos/near-names. The 0.85 cutoff is deliberately
+        # high: "bathroom" must not resolve to "bedroom" (ratio 0.80).
+        variants: dict[str, str] = {}
+        for node, data in self.graph.nodes(data=True):
+            for variant in (node.lower(), str(data.get("label", "")).lower()):
+                if variant:
+                    variants.setdefault(variant, node)
+        close = get_close_matches(needle, list(variants), n=3, cutoff=0.85)
+        fuzzy = sorted({variants[match] for match in close})
+        if len(fuzzy) == 1:
+            return fuzzy[0]
+        if fuzzy:
+            raise ValueError(f"Ambiguous room '{name}': could be {', '.join(fuzzy)}")
+
+        known = ", ".join(sorted(self.graph.nodes)) or "none"
+        raise ValueError(f"Unknown room '{name}'. Known rooms: {known}")
 
     # ---- queries ------------------------------------------------------
     def compute_area(self, room: str) -> float:

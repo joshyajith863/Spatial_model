@@ -15,13 +15,14 @@ from fastapi import APIRouter, UploadFile, File, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
+from app.corrections import log_corrections
 from app.cv.dimensions import parse_dimension_m
 from app.cv.labeling import label_floorplan, ocr_available, read_floorplan_text
 from app.cv.pipeline import read_text
 from app.cv.raster import load_raster, parse_raster
 from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
 from app.cv.yolo_floorplan import parse_raster_yolo, yolo_available
-from app.models import NormalizedFloorplan, Point
+from app.models import NormalizedFloorplan, Opening, Point
 from app.parsers.dxf_parser import parse_dxf
 from app.skg import store
 from app.skg.from_floorplan import build_skg
@@ -51,7 +52,8 @@ class BlueprintSummary(BaseModel):
 
 
 def _parse_raster_plan(path: str, pixels_per_meter: float | None,
-                       engine: Engine, conf: float) -> NormalizedFloorplan:
+                       engine: Engine, conf: float,
+                       imgsz: int | None = None) -> NormalizedFloorplan:
     """YOLO when asked or available; OpenCV otherwise.
 
     'auto' is deliberately forgiving: a checkpoint that fails on an unusual
@@ -61,7 +63,8 @@ def _parse_raster_plan(path: str, pixels_per_meter: float | None,
     use_yolo = engine == "yolo" or (engine == "auto" and yolo_available())
     if use_yolo:
         try:
-            return parse_raster_yolo(path, pixels_per_meter=pixels_per_meter, conf=conf)
+            extra = {} if imgsz is None else {"imgsz": imgsz}
+            return parse_raster_yolo(path, pixels_per_meter=pixels_per_meter, conf=conf, **extra)
         except Exception as exc:
             if engine == "yolo":
                 raise
@@ -86,6 +89,9 @@ async def upload_blueprint(
     ),
     conf: float = Query(0.25, ge=0.05, le=0.95,
                         description="Raster only, YOLO engine: detection confidence."),
+    imgsz: int | None = Query(None, ge=320, le=2048,
+                              description="Raster only, YOLO engine: inference size. "
+                                          "FloorCAD checkpoint needs 1280."),
     labels: Literal["on", "off"] = Query(
         "off",
         description="Raster only: run PaddleOCR and name rooms. Slow (~1 min/image "
@@ -117,7 +123,7 @@ async def upload_blueprint(
         if suffix == ".dxf":
             floorplan = parse_dxf(str(dest), units=units)
         else:
-            floorplan = _parse_raster_plan(str(dest), pixels_per_meter, engine, conf)
+            floorplan = _parse_raster_plan(str(dest), pixels_per_meter, engine, conf, imgsz)
     except Exception as exc:
         dest.unlink(missing_ok=True)
         kind = "DXF" if suffix == ".dxf" else "image/PDF"
@@ -210,6 +216,8 @@ def get_blueprint_image(blueprint_id: str):
         raise HTTPException(status_code=404, detail="Source file no longer on disk")
     if path.suffix.lower() in RASTER_EXTS and path.suffix.lower() != ".pdf":
         return FileResponse(path)
+    if path.suffix.lower() not in RASTER_EXTS:
+        raise HTTPException(status_code=422, detail="No source image for a DXF blueprint; upload a raster or PDF to use /image")
 
     # PDF (or anything cv2 can read): hand back a PNG of page 1.
     import cv2
@@ -470,6 +478,7 @@ def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
         f"Manual edits: renamed {renamed}, deleted {len(deleted)} room(s), "
         f"removed {removed_openings} opening(s), exits {floorplan.exits or 'not set'}."
     )
+    log_corrections(blueprint_id, edits.model_dump())
 
     if bp.get("graph") is not None:
         bp["graph"] = build_skg(floorplan)
@@ -479,6 +488,18 @@ def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
         id=blueprint_id, filename=bp["filename"], status=bp["status"],
         floorplan=floorplan,
     )
+
+
+@router.get("/{blueprint_id}/openings", response_model=list[Opening])
+def list_openings(blueprint_id: str):
+    """Detected doors/windows as gap segments (empty for DXF/OpenCV uploads)."""
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+    return floorplan.openings
 
 
 class HudRoom(BaseModel):

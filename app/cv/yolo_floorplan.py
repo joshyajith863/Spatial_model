@@ -43,9 +43,18 @@ ROOT = Path(__file__).resolve().parents[2]
 # Class order matches the CubiCasa5K -> YOLO conversion (scripts/convert_cubicasa_yolo.py).
 CLASS_BY_INDEX = {0: "floor", 1: "wall", 2: "door", 3: "window"}
 CLASSES = ("floor", "wall", "door", "window")
+# Aliases for FloorPlanCAD-style checkpoints (dozens of classes -> our four).
+CLASS_ALIASES = {
+    "floor": "floor",
+    "wall": "wall", "railing": "wall", "curtain_wall": "wall",
+    "single_door": "door", "double_door": "door", "sliding_door": "door",
+    "folding_door": "door", "revolving_door": "door", "rolling_door": "door",
+    "window": "window", "bay_window": "window", "blind_window": "window",
+    "opening_symbol": "window",
+}
 
-DEFAULT_CONF = 0.25
-DEFAULT_IMGSZ = 640          # training resolution of the current checkpoint
+DEFAULT_CONF = float(os.getenv("SPATIAL_YOLO_CONF", "0.25"))
+DEFAULT_IMGSZ = int(os.getenv("SPATIAL_YOLO_IMGSZ", "640"))  # FloorCAD prefers 1280
 DOOR_BARRIER_FRAC = 0.004    # dilate door masks by this * min(h, w) before splitting rooms
 MIN_SEGMENT_FRAC = 0.005     # drop skeleton fragments shorter than this * max(h, w)
 OPENING_MERGE_M = 0.35       # two door/window detections closer than this are one opening
@@ -127,7 +136,14 @@ def _load_model(weights: Path, device: str):
 # ---------------------------------------------------------------------------
 # Mask helpers
 # ---------------------------------------------------------------------------
-def masks_by_class(result, shape: tuple[int, int]) -> dict[str, np.ndarray]:
+def _class_name(cls: int, names: dict | None) -> str | None:
+    """Resolve a predicted class index to one of our four CLASSES."""
+    if names is None:
+        return CLASS_BY_INDEX.get(int(cls))
+    return CLASS_ALIASES.get(names[int(cls)])
+
+
+def masks_by_class(result, shape: tuple[int, int], names: dict | None = None) -> dict[str, np.ndarray]:
     """Union the predicted masks per class into one binary uint8 mask each."""
     h, w = shape
     out = {name: np.zeros((h, w), np.uint8) for name in CLASSES}
@@ -137,7 +153,7 @@ def masks_by_class(result, shape: tuple[int, int]) -> dict[str, np.ndarray]:
     data = result.masks.data.cpu().numpy()
     classes = result.boxes.cls.cpu().numpy().astype(int)
     for mask, cls in zip(data, classes):
-        name = CLASS_BY_INDEX.get(int(cls))
+        name = _class_name(int(cls), names)
         if name is None:
             continue
         binary = (mask > 0.5).astype(np.uint8)
@@ -299,7 +315,7 @@ def parse_raster_yolo(
             cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
             imgsz=int(imgsz), conf=float(conf), retina_masks=True, verbose=False,
         )[0]
-    masks = masks_by_class(result, (h, w))
+    masks = masks_by_class(result, (h, w), model.names)
 
     wall_mask = masks["wall"]
     if not wall_mask.any():
@@ -366,7 +382,7 @@ def parse_raster_yolo(
         ))
 
     # --- openings ---------------------------------------------------------
-    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments)
+    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments, model.names)
 
     # Attach each opening to the nearest wall (Phase 4 cuts there in 3D).
     unmatched = 0
@@ -434,7 +450,7 @@ def parse_raster_yolo(
 
 
 def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
-                          segments) -> list[Opening]:
+                          segments, names: dict | None = None) -> list[Opening]:
     """Door/window masks -> deduplicated Opening segments in plan coordinates."""
     if result.masks is None or result.boxes is None or len(result.boxes) == 0:
         return []
@@ -455,7 +471,7 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
 
     openings: list[Opening] = []
     for polygon, cls, score in zip(polygons, classes, confidences):
-        kind = CLASS_BY_INDEX.get(int(cls))
+        kind = _class_name(int(cls), names)
         if kind not in ("door", "window"):
             continue
 

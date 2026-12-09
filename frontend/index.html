@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Spatial Copilot API console</title>
+    <style>
+      body { margin: 0 auto; max-width: 960px; padding: 1rem; font: 14px system-ui, sans-serif; color: #222; }
+      section { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+      h2 { margin-top: 0; font-size: 1.1rem; } h2 small { font-weight: normal; color: #666; }
+      h3 { font-size: 0.9rem; margin: 0 0 0.4rem; }
+      .field { display: flex; flex-direction: column; gap: 0.2rem; margin: 0.4rem 0; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.5rem 1rem; }
+      .buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.6rem 0; }
+      input, select, textarea { padding: 0.35rem; border: 1px solid #ccc; border-radius: 4px; width: 100%; box-sizing: border-box; }
+      textarea { font: 12px ui-monospace, monospace; }
+      button { padding: 0.4rem 0.7rem; } button:disabled { opacity: 0.5; }
+      pre { background: #f6f6f6; padding: 0.8rem; overflow: auto; max-height: 32rem; border-radius: 4px; }
+      .error { color: #b00020; } .preview { max-width: 100%; max-height: 30rem; }
+      hr { border: 0; border-top: 1px solid #eee; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

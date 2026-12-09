@@ -32,14 +32,20 @@ def list_layers(path: str) -> list[str]:
 
 
 def _bridged(segs, gap: float = DOOR_BRIDGE_M):
-    """Extend both ends of each segment along its own direction by `gap`."""
+    """Extend both ends of each segment along its own direction by `gap`.
+
+    The extension is capped at half the segment length so short chords (a DXF arc
+    flattened into segments) don't overshoot and cut new faces.
+    """
     out = []
     for a, b in segs:
         length = math.hypot(b[0] - a[0], b[1] - a[1])
         if length == 0:
             continue
+        extension = min(gap, length * 0.49)
         ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
-        out.append(((a[0] - ux * gap, a[1] - uy * gap), (b[0] + ux * gap, b[1] + uy * gap)))
+        out.append(((a[0] - ux * extension, a[1] - uy * extension),
+                    (b[0] + ux * extension, b[1] + uy * extension)))
     return out
 
 
@@ -61,6 +67,23 @@ def _rooms_from_walls(segs) -> list[Polygon]:
         poly for poly in polygonize(lines)
         if poly.area >= MIN_ROOM_AREA_M2 and _is_room_shaped(poly)
     ]
+
+
+ARC_SEGMENTS = 12
+MAX_INSERT_DEPTH = 3
+
+
+def _iter_entities(container, depth: int = 0):
+    """Yield entities, expanding INSERT blocks (real plans hide walls in blocks)."""
+    for entity in container:
+        if entity.dxftype() == "INSERT" and depth < MAX_INSERT_DEPTH:
+            try:
+                children = list(entity.virtual_entities())
+            except Exception:  # noqa: BLE001 - missing block definition: skip it
+                continue
+            yield from _iter_entities(children, depth + 1)
+        else:
+            yield entity
 
 
 def parse_dxf(path: str, wall_layers=None, room_layers=None,
@@ -87,11 +110,23 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
     room_polys: list[Polygon] = []
     texts: list[tuple[str, float, float]] = []
 
-    for e in msp:
+    for e in _iter_entities(msp):
         layer, t = e.dxf.layer, e.dxftype()
         if t == "LINE" and is_wall(layer):
             a, b = e.dxf.start, e.dxf.end
             segs.append(((a.x * scale, a.y * scale), (b.x * scale, b.y * scale)))
+        elif t == "ARC" and is_wall(layer):
+            cx, cy, radius = e.dxf.center.x, e.dxf.center.y, e.dxf.radius
+            start = math.radians(e.dxf.start_angle)
+            end = math.radians(e.dxf.end_angle)
+            if end <= start:
+                end += 2 * math.pi
+            pts = [
+                ((cx + radius * math.cos(start + (end - start) * i / ARC_SEGMENTS)) * scale,
+                 (cy + radius * math.sin(start + (end - start) * i / ARC_SEGMENTS)) * scale)
+                for i in range(ARC_SEGMENTS + 1)
+            ]
+            segs += list(zip(pts[:-1], pts[1:]))
         elif t in ("LWPOLYLINE", "POLYLINE"):
             pts = ([(p[0], p[1]) for p in e.get_points()] if t == "LWPOLYLINE"
                    else [(v.dxf.location.x, v.dxf.location.y) for v in e.vertices])

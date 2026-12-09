@@ -75,7 +75,17 @@ def get_ocr(lang: str = "en") -> BlueprintOCR:
     """Return a process-wide cached BlueprintOCR (loads models on first use)."""
     global _OCR
     if _OCR is None or _OCR.lang != lang:
-        _OCR = BlueprintOCR(lang=lang)
+        print(f"[OCR] Loading PaddleOCR models (lang={lang})...", flush=True)
+        try:
+            _OCR = BlueprintOCR(lang=lang)
+        except Exception as exc:
+            print(f"[OCR] Model load failed: {exc}", flush=True)
+            raise RuntimeError(
+                f"PaddleOCR model load failed (lang={lang}): {exc}. "
+                "Install with `pip install paddleocr paddlepaddle`, then check "
+                "~/.paddlex/official_models for the det/rec model files."
+            ) from exc
+        print(f"[OCR] Models ready (lang={lang}).", flush=True)
     return _OCR
 
 

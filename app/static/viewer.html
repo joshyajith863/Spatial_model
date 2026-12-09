@@ -18,6 +18,8 @@
                   background: #23262d; color: #e7e7e7; cursor: pointer; font: inherit; }
     #hud button:hover { background: #2c3038; }
     #hud button:disabled { opacity: .45; cursor: default; }
+    #hud input { flex: 1 1 160px; padding: 7px 9px; border: 1px solid #3a3f4a; border-radius: 6px;
+                background: #1a1d22; color: #e7e7e7; font: inherit; }
     #meta { margin-top: 8px; font-size: 12px; color: #9aa0aa; white-space: pre-wrap; }
     #warn { margin-top: 8px; font-size: 12px; color: #e0b341; white-space: pre-wrap; }
     #err  { margin-top: 8px; font-size: 12px; color: #ff6b6b; white-space: pre-wrap; }
@@ -46,6 +48,11 @@
       <button id="btnSample">Load sample</button>
       <button id="btnEnterVR" disabled>Enter VR</button>
     </div>
+    <div class="row" id="queryRow" hidden>
+      <input id="queryText" placeholder="path from kitchen to bedroom"
+             aria-label="Ask about this plan" />
+      <button id="btnQuery">Ask</button>
+    </div>
     <div class="row">
       <button id="btnReset">Reset view</button>
       <button id="btnCalibrate">Calibrate scale</button>
@@ -64,6 +71,8 @@
     const elMeta = document.getElementById('meta');
     const elWarn = document.getElementById('warn');
     const elErr  = document.getElementById('err');
+    const params = new URLSearchParams(location.search);
+    const blueprintId = params.get('id');
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x14161a);
@@ -119,9 +128,11 @@
     // ---- Model loading ------------------------------------------------------
     const loader = new GLTFLoader();
     let model = null;
+    let hudGroup = null;
 
     function clearModel() {
       if (model) { scene.remove(model); model = null; }
+      hudGroup = null;
     }
 
     function loadGLB(url, label) {
@@ -175,6 +186,59 @@
       const dist = radius * 1.4 + 2;
       camera.position.set(dist, dist * 0.8, dist);
       controls.update();
+    }
+
+    // ---- Query HUD: route as a tube over the floor -------------------------
+    function drawHud(hud) {
+      if (hudGroup && model) { model.remove(hudGroup); }
+      hudGroup = null;
+      if (!model || !hud.path.length) return;
+
+      // Plan metres -> world: the GLB builder maps plan (x, y) to world (x, -y),
+      // with height on +Y. The path is a child of the model, so it inherits the
+      // centring shift applied by frameModel().
+      const points = hud.path
+        .map((id) => hud.rooms.find((room) => room.id === id))
+        .filter(Boolean)
+        .map((room) => new THREE.Vector3(room.centroid[0], 0.15, -room.centroid[1]));
+      if (points.length < 2) return;
+
+      const curve = new THREE.CatmullRomCurve3(points);
+      hudGroup = new THREE.Group();
+      hudGroup.add(new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 64, 0.06, 8, false),
+        new THREE.MeshBasicMaterial({ color: 0xffb454 })
+      ));
+      model.add(hudGroup);
+    }
+
+    async function runQuery() {
+      const input = document.getElementById('queryText');
+      const text = input.value.trim();
+      if (!text || !blueprintId) return;
+      elErr.textContent = '';
+      elMeta.textContent = `Querying: ${text}…`;
+      try {
+        const response = await fetch('/api/query/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ blueprint_id: blueprintId, text }),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || `query ${response.status}`);
+
+        const hud = await (await fetch(`/api/blueprints/${blueprintId}/hud`)).json();
+        drawHud(hud);
+        const names = hud.path.map(
+          (id) => hud.rooms.find((room) => room.id === id)?.label || id
+        );
+        elMeta.textContent = names.length
+          ? `Query: ${text}\n→ ${names.join(' → ')}`
+          : `Query: ${text}\n(no route to draw)`;
+      } catch (exc) {
+        elErr.textContent = String(exc.message || exc);
+        elMeta.textContent = '';
+      }
     }
 
     // ---- WebXR: tap-to-teleport --------------------------------------------
@@ -257,11 +321,21 @@
       location.href = '/static/calibrate.html';
     };
 
-    // ---- Boot: ?src= overrides, else fall back to the sample. ---------------
-    const params = new URLSearchParams(location.search);
+    document.getElementById('btnQuery').onclick = runQuery;
+    document.getElementById('queryText').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') runQuery();
+    });
+
+    // ---- Boot: ?id= (blueprint) or ?src= overrides, else the sample. --------
     const src = params.get('src');
-    if (src) loadGLB(src, params.get('name') || 'Model');
-    else loadGLB('/api/mesh/sample/glb', 'Sample floorplan');
+    if (blueprintId) {
+      document.getElementById('queryRow').hidden = false;
+      loadGLB(`/api/blueprints/${blueprintId}/glb`, params.get('name') || 'Blueprint');
+    } else if (src) {
+      loadGLB(src, params.get('name') || 'Model');
+    } else {
+      loadGLB('/api/mesh/sample/glb', 'Sample floorplan');
+    }
 
     // ---- Render loop --------------------------------------------------------
     renderer.setAnimationLoop(() => {

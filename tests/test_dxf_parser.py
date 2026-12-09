@@ -62,6 +62,44 @@ def test_units_override_and_footprint_warning(tmp_path):
     assert not any("footprint" in warning for warning in fixed.warnings)
 
 
+def test_walls_inside_blocks_are_expanded(tmp_path):
+    """Real plans often keep the wall linework inside INSERT blocks."""
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6
+    doc.layers.add("A-WALL")
+    block = doc.blocks.new(name="PLAN_WALLS")
+    for start, end in [((0, 0), (8, 0)), ((8, 0), (8, 6)), ((8, 6), (0, 6)), ((0, 6), (0, 0)),
+                       ((4, 0), (4, 2.5)), ((4, 3.4), (4, 6))]:
+        block.add_line(start, end, dxfattribs={"layer": "A-WALL"})
+    doc.modelspace().add_blockref("PLAN_WALLS", (0, 0))
+    path = tmp_path / "block_plan.dxf"
+    doc.saveas(path)
+
+    plan = parse_dxf(str(path))
+
+    assert len(plan.rooms) == 2
+    assert sorted(round(room.area_m2, 1) for room in plan.rooms) == [24.0, 24.0]
+
+
+def test_curved_walls_from_arcs_close_a_room(tmp_path):
+    """A quarter-disc room: two straight walls + a 90-degree arc."""
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6
+    doc.layers.add("A-WALL")
+    msp = doc.modelspace()
+    msp.add_arc(center=(0, 0), radius=4, start_angle=0, end_angle=90,
+                dxfattribs={"layer": "A-WALL"})
+    msp.add_line((0, 4), (0, 0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((0, 0), (4, 0), dxfattribs={"layer": "A-WALL"})
+    path = tmp_path / "arc_plan.dxf"
+    doc.saveas(path)
+
+    plan = parse_dxf(str(path))
+
+    assert len(plan.rooms) == 1
+    assert 11.0 < plan.rooms[0].area_m2 < 13.0  # pi*16/4 = 12.57, slightly chorded
+
+
 def test_door_bridge_does_not_invent_rooms_without_walls(tmp_path):
     doc = ezdxf.new("R2010")
     doc.header["$INSUNITS"] = 6
