@@ -20,7 +20,7 @@ function JsonPanel({ title, body, onSend, busy }) {
       <h3>{title}</h3>
       <textarea rows={6} value={text} onChange={(e) => setText(e.target.value)} />
       {error && <p className="error">{error}</p>}
-      <Btn busy={busy} onClick={send}>Send</Btn>
+      <Btn onClick={send}>Send</Btn>
     </div>
   );
 }
@@ -63,11 +63,12 @@ function App() {
   return (
     <main>
       <h1>Spatial Copilot — API console</h1>
+      {busy && <p className="status">Working: {busy} …</p>}
 
       <section>
         <h2>Connection</h2>
         <Field label="API base"><input value={base} onChange={(e) => setBase(e.target.value)} /></Field>
-        <Btn busy={busy} onClick={() => run("GET /health", () => api.health())}>GET /health</Btn>{" "}
+        <Btn onClick={() => run("GET /health", () => api.health())}>GET /health</Btn>{" "}
         <a href={`${base}/docs`} target="_blank" rel="noreferrer">/docs</a>{" "}
         <a href={`${base}/openapi.json`} target="_blank" rel="noreferrer">/openapi.json</a>{" "}
         <a href={`${base}/`} target="_blank" rel="noreferrer">viewer (/)</a>
@@ -87,12 +88,12 @@ function App() {
           <Field label="imgsz (YOLO)"><input value={f.imgsz} onChange={set("imgsz")} /></Field>
         </div>
         <p>CAD-style plans: <code>engine=yolo</code>, <code>conf=0.05</code>, <code>imgsz=1280</code>, with the backend started using <code>SPATIAL_YOLO_WEIGHTS=weights/floorcad.pt</code>.</p>
-        <Btn busy={busy} disabled={!f.file} onClick={() => run("POST /api/blueprints/upload", () => api.upload(f.file, {
+        <Btn disabled={!f.file} onClick={() => run("POST /api/blueprints/upload", () => api.upload(f.file, {
           engine: f.engine, conf: num(f.conf), imgsz: num(f.imgsz), pixels_per_meter: num(f.ppm), labels: f.labels, units: f.units || undefined,
         }))}>Upload blueprint</Btn>
         <hr />
         <Field label="Raster image for OCR"><input type="file" accept="image/*" onChange={(e) => setF((v) => ({ ...v, ocrFile: e.target.files[0] }))} /></Field>
-        <Btn busy={busy} disabled={!f.ocrFile} onClick={() => run("POST /api/blueprints/ocr", () => api.ocr(f.ocrFile))}>OCR text only (no 3D)</Btn>
+        <Btn disabled={!f.ocrFile} onClick={() => run("POST /api/blueprints/ocr", () => api.ocr(f.ocrFile))}>OCR text only (no 3D)</Btn>
         <p>Text-only probe: returns image dimensions and detected words. It does not create a blueprint or a 3D model. To name rooms, upload the image as a blueprint and use <b>Read labels</b> in the Blueprint section.</p>
       </section>
 
@@ -101,16 +102,16 @@ function App() {
         <Field label="blueprint_id"><input value={id} onChange={(e) => setId(e.target.value)} placeholder="uuid" /></Field>
         <p><a href={`${base}/static/viewer.html?id=${encodeURIComponent(id)}`} target="_blank" rel="noreferrer">Open 3D viewer + HUD</a> — click Confirm first, then type a query in the viewer.</p>
         <div className="buttons">
-          <Btn disabled={!id} busy={busy} onClick={() => run("GET /blueprints/{id}", () => api.summary(id))}>Summary</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("GET /floorplan", () => api.floorplan(id))}>Floorplan</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("GET /openings", () => api.openings(id))}>Openings</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("POST /confirm", () => api.confirm(id))}>Confirm</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => runAsset("GET /image", () => api.image(id))}>Image</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => runAsset("GET /glb", () => api.blueprintGlb(id))}>GLB</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("GET /hud", () => api.hud(id))}>HUD</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("GET /egress", () => api.egress(id, num(f.doorWidth)))}>Egress</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("GET /dimensions", () => api.dimensions(id, num(f.minConf)))}>Dimensions</Btn>
-          <Btn disabled={!id} busy={busy} onClick={() => run("POST /labels", () => api.labels(id, num(f.minConf)))}>Read labels</Btn>
+          <Btn disabled={!id} onClick={() => run("GET /blueprints/{id}", () => api.summary(id))}>Summary</Btn>
+          <Btn disabled={!id} onClick={() => run("GET /floorplan", () => api.floorplan(id))}>Floorplan</Btn>
+          <Btn disabled={!id} onClick={() => run("GET /openings", () => api.openings(id))}>Openings</Btn>
+          <Btn disabled={!id} onClick={() => run("POST /confirm", () => api.confirm(id))}>Confirm</Btn>
+          <Btn disabled={!id} onClick={() => runAsset("GET /image", () => api.image(id))}>Image</Btn>
+          <Btn disabled={!id} onClick={() => runAsset("GET /glb", () => api.blueprintGlb(id))}>GLB</Btn>
+          <Btn disabled={!id} onClick={() => run("GET /hud", () => api.hud(id))}>HUD</Btn>
+          <Btn disabled={!id} onClick={() => run("GET /egress", () => api.egress(id, num(f.doorWidth)))}>Egress</Btn>
+          <Btn disabled={!id} onClick={() => run("GET /dimensions", () => api.dimensions(id, num(f.minConf)))}>Dimensions</Btn>
+          <Btn disabled={!id} onClick={() => run("POST /labels", () => api.labels(id, num(f.minConf)))}>Read labels</Btn>
         </div>
         <div className="grid">
           <Field label="min_confidence"><input value={f.minConf} onChange={set("minConf")} /></Field>
@@ -121,18 +122,18 @@ function App() {
       <section>
         <h2>Bodies &amp; analysis</h2>
         <div className="grid">
-          <JsonPanel key={"cal-" + id} title="POST /calibrate" body={{ pixels_per_meter: 48.5 }} busy={busy}
+          <JsonPanel key={"cal-" + id} title="POST /calibrate" body={{ pixels_per_meter: 48.5 }}
             onSend={(body) => run("POST /calibrate", () => api.calibrate(id, body))} />
-          <JsonPanel key={"edit-" + id} title="PATCH /blueprints/{id}" body={{ rooms: [], delete_openings: [], exits: [] }} busy={busy}
+          <JsonPanel key={"edit-" + id} title="PATCH /blueprints/{id}" body={{ rooms: [], delete_openings: [], exits: [] }}
             onSend={(body) => run("PATCH /blueprints/{id}", () => api.edit(id, body))} />
-          <JsonPanel key={"mesh-" + id} title="POST /api/mesh/to-glb" body={{ blueprint_id: id || null, sample: !id, wall_height_m: 2.7, wall_thickness_m: 0.15, include_floors: true, include_ceiling: false, include_openings: true }} busy={busy}
+          <JsonPanel key={"mesh-" + id} title="POST /api/mesh/to-glb" body={{ blueprint_id: id || null, sample: !id, wall_height_m: 2.7, wall_thickness_m: 0.15, include_floors: true, include_ceiling: false, include_openings: true }}
             onSend={(body) => run("POST /api/mesh/to-glb", () => api.toGlb(body))} />
-          <JsonPanel key={"query-" + id} title="POST /api/query/" body={{ blueprint_id: id, text: "find the path from kitchen to bedroom" }} busy={busy}
+          <JsonPanel key={"query-" + id} title="POST /api/query/" body={{ blueprint_id: id, text: "find the path from kitchen to bedroom" }}
             onSend={(body) => run("POST /api/query/", () => api.query(body))} />
-          <JsonPanel key={"site-" + id} title="POST /api/site/report" body={{ blueprint_id: id, latitude: 55, north_offset_deg: 0, sill_m: 0.9, head_m: 2.1 }} busy={busy}
+          <JsonPanel key={"site-" + id} title="POST /api/site/report" body={{ blueprint_id: id, latitude: 55, north_offset_deg: 0, sill_m: 0.9, head_m: 2.1 }}
             onSend={(body) => run("POST /api/site/report", () => api.siteReport(body))} />
         </div>
-        <Btn busy={busy} onClick={() => runAsset("GET /api/mesh/sample/glb", () => api.sampleGlb())}>GET /api/mesh/sample/glb</Btn>
+        <Btn onClick={() => runAsset("GET /api/mesh/sample/glb", () => api.sampleGlb())}>GET /api/mesh/sample/glb</Btn>
       </section>
 
       <section>
@@ -149,4 +150,5 @@ function App() {
 }
 
 createRoot(document.getElementById("root")).render(<App />);
+
 
