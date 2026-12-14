@@ -240,6 +240,85 @@ def _component_polygons(free: np.ndarray, min_area_px: int) -> list[np.ndarray]:
     return polygons
 
 
+def _wall_through_mask(mask: np.ndarray, segments, ppm: float):
+    """Opening = the stretch of a wall centre line that runs through the mask.
+
+    Used when the wall is drawn across the opening (no gap). A door mask covers
+    the whole swing (leaf + arc), so its own long axis lies up to half a door
+    width inside the room; the wall line through the mask is where the
+    doorway really is. Of all walls, the one with the longest run inside the
+    (slightly grown) mask wins: a perpendicular wall only touches it at a jamb.
+    """
+    h, w = mask.shape
+    reach = max(3, int(round(0.08 * ppm)))
+    grown = cv2.dilate(mask, np.ones((2 * reach + 1, 2 * reach + 1), np.uint8))
+    ys, xs = np.nonzero(grown)
+    if xs.size == 0:
+        return None
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    best = None
+    for a, b in segments:
+        ax, ay = float(a[0]), float(a[1])
+        bx, by = float(b[0]), float(b[1])
+        if max(ax, bx) < x0 or min(ax, bx) > x1 or max(ay, by) < y0 or min(ay, by) > y1:
+            continue
+        length = math.hypot(bx - ax, by - ay)
+        if length < 1:
+            continue
+        k = np.linspace(0.0, 1.0, max(2, int(length) + 1))
+        px, py = ax + (bx - ax) * k, ay + (by - ay) * k
+        inside = grown[np.clip(np.round(py).astype(int), 0, h - 1),
+                       np.clip(np.round(px).astype(int), 0, w - 1)] > 0
+        if not inside.any():
+            continue
+        # Longest run of consecutive samples inside the mask.
+        idx = np.flatnonzero(np.diff(np.concatenate([[0], inside.astype(int), [0]])))
+        starts, ends = idx[0::2], idx[1::2]
+        j = int(np.argmax(ends - starts))
+        i0, i1 = int(starts[j]), int(ends[j]) - 1
+        run = (i1 - i0) * length / max(1, k.size - 1)
+        run -= 2 * reach  # the mask was grown on both ends
+        if not (0.3 * ppm <= run <= 3.0 * ppm):
+            continue
+        if best is None or run > best[0]:
+            ux, uy = (bx - ax) / length, (by - ay) / length
+            sx, sy = px[i0] + ux * reach, py[i0] + uy * reach
+            ex, ey = px[i1] - ux * reach, py[i1] - uy * reach
+            best = (run, (sx, sy), (ex, ey))
+    return None if best is None else (best[1], best[2])
+
+
+def _project_onto_wall(polygon, segments, ppm: float, max_offset_m: float = 0.7):
+    """Opening = the mask's extent projected onto the nearest wall line.
+
+    For masks that no wall line runs through (the model drew the opening
+    beside the wall, or missed part of the wall): the doorway is still on the
+    closest wall, as wide as the mask is along it.
+    """
+    pts = np.asarray(polygon, dtype=float).reshape(-1, 2)
+    if len(pts) < 3:
+        return None
+    cx, cy = pts.mean(axis=0)
+    best = None
+    for a, b in segments:
+        ax, ay = float(a[0]), float(a[1])
+        bx, by = float(b[0]), float(b[1])
+        length = math.hypot(bx - ax, by - ay)
+        if length < 1:
+            continue
+        ux, uy = (bx - ax) / length, (by - ay) / length
+        along = (pts[:, 0] - ax) * ux + (pts[:, 1] - ay) * uy
+        lo, hi = max(0.0, float(along.min())), min(length, float(along.max()))
+        if hi - lo < 0.3 * ppm or hi - lo > 3.0 * ppm:
+            continue  # mask not alongside this wall
+        offset = abs((cx - ax) * -uy + (cy - ay) * ux)
+        if offset > max_offset_m * ppm:
+            continue
+        if best is None or offset < best[0]:
+            best = (offset, (ax + ux * lo, ay + uy * lo), (ax + ux * hi, ay + uy * hi))
+    return None if best is None else (best[1], best[2])
+
+
 def _wall_gap_segment(
     door_mask: np.ndarray,
     endpoints: list[tuple[float, float]],
@@ -538,6 +617,10 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
         segment = _gap_in_mask(mask, gaps, taken)
         if segment is None and endpoints:
             segment = _wall_gap_segment(mask, endpoints, ppm)
+        if segment is None:
+            segment = _wall_through_mask(mask, segments, ppm)
+        if segment is None:
+            segment = _project_onto_wall(polygon, segments, ppm)
         if segment is None:
             segment = opening_segment(polygon)
         if segment is None:

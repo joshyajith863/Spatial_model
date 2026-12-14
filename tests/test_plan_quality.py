@@ -333,3 +333,26 @@ def test_yolo_classes_are_matched_by_name_not_index():
     # The app's own 4-class checkpoints keep working.
     own = class_lookup(SimpleNamespace(names={0: "floor", 1: "wall", 2: "door", 3: "window"}))
     assert own == {0: "floor", 1: "wall", 2: "door", 3: "window"}
+
+
+def test_yolo_door_swing_mask_is_placed_on_the_wall_not_through_the_swing():
+    """A door mask covers leaf + arc (a square beside the wall). The opening
+    must lie on the wall line, as wide as the swing."""
+    import cv2
+    import numpy as np
+    from app.cv.yolo_floorplan import _project_onto_wall, _wall_through_mask
+
+    ppm = 40.0
+    wall = [((0.0, 100.0), (400.0, 100.0))]               # horizontal wall at y=100
+    mask = np.zeros((300, 400), np.uint8)
+    cv2.rectangle(mask, (150, 101), (186, 137), 255, -1)  # 0.9 m swing below it
+
+    (ax, ay), (bx, by) = _wall_through_mask(mask, wall, ppm)
+    assert abs(ay - 100) < 1e-6 and abs(by - 100) < 1e-6
+    assert abs(min(ax, bx) - 150) < 4 and abs(max(ax, bx) - 186) < 4
+
+    # Mask a little off the wall (no overlap): still snapped onto it.
+    poly = np.array([[150, 110], [186, 110], [186, 146], [150, 146]], float)
+    (ax, ay), (bx, by) = _project_onto_wall(poly, wall, ppm)
+    assert ay == by == 100.0
+    assert abs(min(ax, bx) - 150) < 1 and abs(max(ax, bx) - 186) < 1
