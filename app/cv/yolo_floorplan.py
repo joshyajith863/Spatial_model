@@ -44,6 +44,38 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Class order matches the CubiCasa5K -> YOLO conversion (scripts/convert_cubicasa_yolo.py).
 CLASS_BY_INDEX = {0: "floor", 1: "wall", 2: "door", 3: "window"}
+
+# Checkpoints trained on other datasets (e.g. FloorPlanCAD: 35 classes with
+# single_door / double_door / sliding_door / bay_window ...) use their own
+# class order, so classes are matched by *name*, never by index alone.
+_NAME_ALIASES = {
+    "floor": "floor", "room": "floor", "space": "floor",
+    "wall": "wall", "walls": "wall", "curtain_wall": "wall",
+    "door": "door", "doors": "door", "single_door": "door", "double_door": "door",
+    "sliding_door": "door", "folding_door": "door", "revolving_door": "door",
+    "window": "window", "windows": "window", "bay_window": "window",
+    "blind_window": "window", "sliding_window": "window",
+}
+
+
+def _canonical_class(name: str) -> str | None:
+    key = str(name).strip().lower().replace(" ", "_").replace("-", "_")
+    if key in _NAME_ALIASES:
+        return _NAME_ALIASES[key]
+    for word, kind in (("door", "door"), ("window", "window")):
+        if key.endswith(word):
+            return kind
+    return None
+
+
+def class_lookup(result) -> dict[int, str]:
+    """Model class index -> floor/wall/door/window (unmapped classes dropped)."""
+    names = getattr(result, "names", None)
+    if not names:
+        return dict(CLASS_BY_INDEX)
+    items = names.items() if isinstance(names, dict) else enumerate(names)
+    lookup = {int(i): _canonical_class(n) for i, n in items}
+    return {i: k for i, k in lookup.items() if k is not None}
 CLASSES = ("floor", "wall", "door", "window")
 
 DEFAULT_CONF = 0.25
@@ -138,8 +170,9 @@ def masks_by_class(result, shape: tuple[int, int]) -> dict[str, np.ndarray]:
 
     data = result.masks.data.cpu().numpy()
     classes = result.boxes.cls.cpu().numpy().astype(int)
+    lookup = class_lookup(result)
     for mask, cls in zip(data, classes):
-        name = CLASS_BY_INDEX.get(int(cls))
+        name = lookup.get(int(cls))
         if name is None:
             continue
         binary = (mask > 0.5).astype(np.uint8)
@@ -407,9 +440,9 @@ def parse_raster_yolo(
     doors = sum(1 for o in openings if o.kind == "door")
     windows = len(openings) - doors
     warnings.insert(0, (
-        f"YOLO11-seg ingestion ({weights_path.name}, conf={conf}): "
+        f"YOLO segmentation ({weights_path.name}, conf={conf}): "
         f"{len(walls)} wall segments, {len(rooms)} rooms, {doors} doors, {windows} windows. "
-        "Model trained on CubiCasa5K; unusual drawing styles will score worse than OpenCV."
+        "Drawing styles unlike the model's training data score worse than OpenCV."
     ))
     if not rooms:
         warnings.append(
@@ -493,8 +526,9 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
     taken = [False] * len(gaps)
 
     openings: list[Opening] = []
+    lookup = class_lookup(result)
     for polygon, cls, score in zip(polygons, classes, confidences):
-        kind = CLASS_BY_INDEX.get(int(cls))
+        kind = lookup.get(int(cls))
         if kind not in ("door", "window"):
             continue
 

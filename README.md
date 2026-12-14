@@ -176,6 +176,10 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   fallback yet — Phase 6 in `WORKPLAN.md`.
 - **Model domain.** The YOLO checkpoint was trained on CubiCasa5K; plans unlike that dataset
   (hand sketches, heavy hatching) score worse than the OpenCV path — use `?engine=opencv`.
+  Other YOLO-seg checkpoints work too: classes are matched by name (`wall`; `*door` → door;
+  `*window` → window; `floor`/`room`), so e.g. a FloorPlanCAD model's `single_door`,
+  `double_door`, `bay_window` are read correctly and its furniture classes ignored. With
+  `engine=auto`, a YOLO result with no rooms falls back to OpenCV (a warning says so).
 - **Opening detection is rule-based outside YOLO.** DXF reads door/window names and arcs;
   the OpenCV engine classifies wall gaps by the lines drawn across them. A window drawn as a
   filled/hatched block inside an unbroken wall is not seen by OpenCV, sliding doors drawn as

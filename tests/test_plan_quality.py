@@ -318,3 +318,18 @@ def test_raster_door_from_swing_arc_when_wall_line_runs_across(tmp_path):
     # Doorway runs along the partition (vertical), not along the leaf.
     assert abs(door.start.x - door.end.x) < 0.1
     assert abs(door.start.x - 300 / ppm) < 0.15
+
+
+def test_yolo_classes_are_matched_by_name_not_index():
+    """A checkpoint with its own class order (FloorPlanCAD: 35 classes) must
+    not have index 1 read as 'wall' etc."""
+    from types import SimpleNamespace
+    from app.cv.yolo_floorplan import class_lookup
+
+    names = {0: "bath", 1: "bath_tub", 2: "bay_window", 3: "bed", 11: "double_door",
+             21: "single_door", 23: "sliding_door", 31: "wall", 34: "window"}
+    lookup = class_lookup(SimpleNamespace(names=names))
+    assert lookup == {2: "window", 11: "door", 21: "door", 23: "door", 31: "wall", 34: "window"}
+    # The app's own 4-class checkpoints keep working.
+    own = class_lookup(SimpleNamespace(names={0: "floor", 1: "wall", 2: "door", 3: "window"}))
+    assert own == {0: "floor", 1: "wall", 2: "door", 3: "window"}

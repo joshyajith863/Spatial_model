@@ -59,15 +59,25 @@ def _parse_raster_plan(path: str, pixels_per_meter: float | None,
     can still produce walls.
     """
     use_yolo = engine == "yolo" or (engine == "auto" and yolo_available())
+    note = None
     if use_yolo:
         try:
-            return parse_raster_yolo(path, pixels_per_meter=pixels_per_meter, conf=conf)
+            result = parse_raster_yolo(path, pixels_per_meter=pixels_per_meter, conf=conf)
+            # A checkpoint trained on another drawing style can "succeed" with
+            # a handful of wall pieces and no rooms; in auto mode that is a miss.
+            if engine == "yolo" or result.rooms:
+                return result
+            note = ("Auto engine: the YOLO model found no rooms in this drawing "
+                    f"({len(result.walls)} wall pieces), so the OpenCV engine was used.")
         except Exception as exc:
             if engine == "yolo":
                 raise
-            print(f"  [upload] YOLO engine failed ({type(exc).__name__}: {exc}); "
-                  "falling back to OpenCV")
-    return parse_raster(path, pixels_per_meter=pixels_per_meter)
+            note = f"Auto engine: YOLO failed ({type(exc).__name__}), so the OpenCV engine was used."
+        print(f"  [upload] {note}")
+    floorplan = parse_raster(path, pixels_per_meter=pixels_per_meter)
+    if note:
+        floorplan.warnings.append(note)
+    return floorplan
 
 
 @router.post("/upload", response_model=BlueprintSummary)
