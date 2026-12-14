@@ -205,6 +205,28 @@ segmentation-models-pytorch 0.5.0.
 No deployment needed — this runs on one machine; other devices (phone for WebXR, laptop for
 the HUD) connect over Wi-Fi.
 
+### Web app (simplest way to use it)
+
+```bash
+python main.py serve --port 8000 --open
+```
+
+Open `http://localhost:8000/`. The page has three steps: **upload** a DXF, image or PDF (for
+images, pick the engine and optionally the pixels per metre), **check** the counts of rooms,
+doors and windows on a 2D plan (doors green, windows blue) or in the **3D model** tab, then
+**ask** something like `path from Living to Bath`; the route lights up on the plan. The
+**Details** tab lists every opening with its width and confidence, plus the parser's notes.
+
+The app is React (`frontend/`), and its built files are committed in `app/static/ui/`, so
+running it needs no Node. Only to change it:
+
+```bash
+cd frontend
+npm install
+npm run dev      # live reload on http://localhost:5173, API proxied to :8000
+npm run build    # rewrites app/static/ui/
+```
+
 ### One-command loader
 
 `main.py` wraps the three common jobs (train / load / host) behind a menu or subcommands:

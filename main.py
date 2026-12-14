@@ -690,7 +690,8 @@ def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
     local = "127.0.0.1"
     ips = [ip for ip in (local, lan_ip()) if ip]
     for ip in dict.fromkeys(ips):
-        print(f"  viewer : {scheme}://{ip}:{port}/")
+        print(f"  app    : {scheme}://{ip}:{port}/")
+        print(f"  viewer : {scheme}://{ip}:{port}/static/viewer.html")
         print(f"  calibrate: {scheme}://{ip}:{port}/static/calibrate.html")
         print(f"  docs   : {scheme}://{ip}:{port}/docs")
         print(f"  health : {scheme}://{ip}:{port}/health")

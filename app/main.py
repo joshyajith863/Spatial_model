@@ -8,6 +8,8 @@ Then from any device on the same network:
     http://<your-machine-local-ip>:8000
 """
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import (
@@ -72,5 +74,8 @@ def health_check():
 
 @app.get("/", include_in_schema=False)
 def root():
-    """Land on the 3D/WebXR viewer; API docs are still at /docs."""
+    """Land on the React app (built into app/static/ui from frontend/); fall back
+    to the bare 3D/WebXR viewer if it was not built. API docs are at /docs."""
+    if Path("app/static/ui/index.html").exists():
+        return RedirectResponse("/static/ui/index.html")
     return RedirectResponse("/static/viewer.html")

@@ -254,7 +254,12 @@
     };
 
     document.getElementById('btnCalibrate').onclick = () => {
-      location.href = '/static/calibrate.html';
+      // Calibrate the blueprint being shown (?src=/api/blueprints/<id>/glb), and
+      // leave the React app's 3D tab if the viewer is embedded there.
+      const match = (new URLSearchParams(location.search).get('src') || '')
+        .match(/\/api\/blueprints\/([^/]+)\/glb/);
+      const url = '/static/calibrate.html' + (match ? `?id=${match[1]}` : '');
+      (window.top || window).location.href = url;
     };
 
     // ---- Boot: ?src= overrides, else fall back to the sample. ---------------

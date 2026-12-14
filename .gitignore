@@ -26,3 +26,6 @@ artifacts/
 yolo11n-seg.pt
 yolov8n-seg.pt
 .opencode/
+
+# Frontend dependencies (the built app in app/static/ui is committed)
+frontend/node_modules/

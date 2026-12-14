@@ -1,0 +1,59 @@
+// Thin wrappers over the FastAPI endpoints (same origin; see vite.config.js
+// for the dev proxy). Every call throws an Error carrying the API's `detail`.
+
+async function request(url, options = {}) {
+  const response = await fetch(url, options);
+  const text = await response.text();
+  let body = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = text;
+  }
+  if (!response.ok) {
+    const detail = body && typeof body === "object" ? body.detail : body;
+    const message = Array.isArray(detail)
+      ? detail.map((d) => `${(d.loc || []).slice(-1)[0]}: ${d.msg}`).join("; ")
+      : detail || `${response.status} ${response.statusText}`;
+    throw new Error(message);
+  }
+  return body;
+}
+
+export function uploadBlueprint(file, { engine, pixelsPerMeter, units }) {
+  const params = new URLSearchParams();
+  const isDxf = file.name.toLowerCase().endsWith(".dxf");
+  if (!isDxf) {
+    params.set("engine", engine);
+    if (pixelsPerMeter) params.set("pixels_per_meter", pixelsPerMeter);
+  } else if (units) {
+    params.set("units", units);
+  }
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const query = params.toString();
+  return request(`/api/blueprints/upload${query ? `?${query}` : ""}`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function getFloorplan(id) {
+  return request(`/api/blueprints/${id}/floorplan`);
+}
+
+export function confirmBlueprint(id) {
+  return request(`/api/blueprints/${id}/confirm`, { method: "POST" });
+}
+
+export function ask(id, text) {
+  return request("/api/query/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ blueprint_id: id, text }),
+  });
+}
+
+export function glbUrl(id) {
+  return `/api/blueprints/${id}/glb`;
+}
