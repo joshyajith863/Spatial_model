@@ -44,17 +44,33 @@ ROOT = Path(__file__).resolve().parents[2]
 CLASS_BY_INDEX = {0: "floor", 1: "wall", 2: "door", 3: "window"}
 CLASSES = ("floor", "wall", "door", "window")
 # Aliases for FloorPlanCAD-style checkpoints (dozens of classes -> our four).
+# FloorPlanCAD has 35 classes (0-34): bath, bath_tub, bay_window, bed, bedside_cupboard,
+# blind_window, chair, class_31, class_32, class_34, class_35, double_door,
+# elevator, escalator, gas_stove, half_height_cabinet, high_cabinet, opening_symbol,
+# parking, railing, refrigerator, single_door, sliding_door, sofa, squat_toilet,
+# stair, table, toilet, tv_cabinet, urinal, wall, wardrobe, washing_machine, window
 CLASS_ALIASES = {
-    "floor": "floor",
+    # Floor
+    "floor": "floor", "bath": "floor", "bed": "floor", "sofa": "floor", "chair": "floor",
+    "table": "floor", "tv_cabinet": "floor", "wardrobe": "floor", "high_cabinet": "floor",
+    "half_height_cabinet": "floor", "bedside_cupboard": "floor", "refrigerator": "floor",
+    "washing_machine": "floor", "gas_stove": "floor", "sink": "floor", "toilet": "floor",
+    "squat_toilet": "floor", "urinal": "floor", "bath_tub": "floor", "escalator": "floor",
+    "elevator": "floor", "stair": "floor", "parking": "floor",
+    # Wall
     "wall": "wall", "railing": "wall", "curtain_wall": "wall",
+    # Door
     "single_door": "door", "double_door": "door", "sliding_door": "door",
     "folding_door": "door", "revolving_door": "door", "rolling_door": "door",
+    # Window
     "window": "window", "bay_window": "window", "blind_window": "window",
     "opening_symbol": "window",
+    # Unknown classes (map to floor as safe default)
+    "class_31": "floor", "class_32": "floor", "class_34": "floor", "class_35": "floor",
 }
 
-DEFAULT_CONF = float(os.getenv("SPATIAL_YOLO_CONF", "0.25"))
-DEFAULT_IMGSZ = int(os.getenv("SPATIAL_YOLO_IMGSZ", "640"))  # FloorCAD prefers 1280
+DEFAULT_CONF = float(os.getenv("SPATIAL_YOLO_CONF", "0.15"))  # lowered from 0.25 for more doors/windows
+DEFAULT_IMGSZ = int(os.getenv("SPATIAL_YOLO_IMGSZ", "1280"))  # increased from 640 for thin walls
 DOOR_BARRIER_FRAC = 0.004    # dilate door masks by this * min(h, w) before splitting rooms
 MIN_SEGMENT_FRAC = 0.005     # drop skeleton fragments shorter than this * max(h, w)
 OPENING_MERGE_M = 0.35       # two door/window detections closer than this are one opening
