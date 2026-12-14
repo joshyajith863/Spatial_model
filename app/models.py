@@ -18,6 +18,8 @@ class Point(BaseModel):
 class Wall(BaseModel):
     start: Point
     end: Point
+    # Measured thickness (raster plans). None = use the mesh builder's default.
+    thickness_m: float | None = None
 
 
 class Room(BaseModel):

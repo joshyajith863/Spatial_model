@@ -114,6 +114,11 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   `app/skg/store.py`. Covered by `tests/`.
 - **DXF ingestion** (`app/parsers/dxf_parser.py`) — parses walls/rooms/bounds/units into a
   `NormalizedFloorplan`. Verified on a real blueprint (257 walls extracted).
+  **Doors vs windows** come from block and layer names (`DOOR`, `A-DOOR`, `TUER`… /
+  `WINDOW`, `WIN`, `A-GLAZ`, `FENSTER`…) and from bare door-swing arcs; each is placed in the
+  wall gap it sits in (exact width), gaps with no entity become doors at confidence 0.5.
+  Double-line walls are paired into one centre line with the measured thickness, walls inside
+  blocks are read, and rooms are split at every door and window.
 - **3D / WebXR pipeline** — `app/mesh/builder.py` extrudes a floorplan to a GLB;
   `POST /api/mesh/to-glb` + `GET /api/mesh/sample/glb` serve it; `app/static/viewer.html`
   renders it with orbit (desktop) and tap-to-teleport (VR). Verified end-to-end with both the
@@ -123,8 +128,15 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
     CubiCasa5K): walls as centrelines, rooms from floor-minus-walls/doors, and **doors/windows
     as `Opening` segments matched to their wall**. Mask IoU on the 748-image validation split:
     floor 0.864, wall 0.586, door 0.737, window 0.724 (mean 0.728).
-  - `app/cv/raster.py` — pure OpenCV, no checkpoint needed (wall IoU 0.430); used when no
-    model is present or with `?engine=opencv`.
+  - `app/cv/raster.py` — pure OpenCV, no checkpoint needed; used when no model is present
+    or with `?engine=opencv`. Walls are straight runs with their measured thickness;
+    **doors/windows are the gaps between facing wall ends** (thin glazing lines across the gap
+    = window, empty gap = door); rooms are regions enclosed by walls *and* openings, so
+    doorways no longer merge rooms and furniture no longer splits them.
+  - Both engines share the wall extraction, so the YOLO engine's walls are straight and
+    measured too; wall gaps the model did not label are added from the image (confidence 0.5).
+  - Scored by `tests/test_plan_quality.py` against a plan with known walls, 4 doors,
+    4 windows and 4 rooms, drawn as PNG (25–200 px/m, blurred JPEG) and as three DXF styles.
 - **`/docs`** — Swagger UI served from local assets, so it renders on networks that block CDNs.
 - **Scale calibration** — `/static/calibrate.html` overlays the parsed walls on the source image,
   takes two clicks + a real distance, and rescales the floorplan, mesh and graph in place
@@ -164,10 +176,16 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   fallback yet — Phase 6 in `WORKPLAN.md`.
 - **Model domain.** The YOLO checkpoint was trained on CubiCasa5K; plans unlike that dataset
   (hand sketches, heavy hatching) score worse than the OpenCV path — use `?engine=opencv`.
-- **Openings come only from the YOLO engine.** Doors/windows are cut into the GLB walls
-  (`include_openings`, default on) with a sill under windows and a lintel above both; DXF and
-  OpenCV uploads have no `openings`, so their walls stay solid — and `/api/site/report` needs
-  windows, so it only works on YOLO raster uploads.
+- **Opening detection is rule-based outside YOLO.** DXF reads door/window names and arcs;
+  the OpenCV engine classifies wall gaps by the lines drawn across them. A window drawn as a
+  filled/hatched block inside an unbroken wall is not seen by OpenCV, sliding doors drawn as
+  parallel lines read as windows, and a gap wider than 3 m is not treated as an opening.
+  Openings are cut into the GLB with the wall filled back across them, so windows keep a sill
+  and head and doors a lintel.
+- **Medium-thickness strokes joined to walls count as walls (OpenCV).** This keeps interior
+  walls that are a third as thick as exterior ones, but counters or built-ins drawn in heavy
+  lines that touch a wall can be taken as walls. Re-run `scripts/eval_raster.py` on CubiCasa
+  to compare against the earlier wall IoU (0.430).
 - **Site screening is a proxy.** `POST /api/site/report` computes orientation, glazing ratios,
   summer-noon altitude and a ventilation spread; it is not an energy/daylight simulation, it
   uses latitude only, and every threshold is a stated rule of thumb.

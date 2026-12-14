@@ -6,9 +6,13 @@ Pure OpenCV/Shapely geometry, no ML. Pipeline:
     load_raster()       image (or PDF page @ ~200 DPI) -> RGB array
     preprocess()        gray -> OTSU ink mask (+ dark-border crop, opt-in deskew)
     isolate_walls()     distance transform -> split thick (walls) from thin
-                        (furniture, dimension lines, text, hatching)
-    mask_to_segments()  morphological skeleton -> polyline walk -> centrelines
-    extract_rooms()     enclosed background regions (white not touching the border)
+                        (furniture, dimension lines, text, hatching); medium
+                        strokes joined to a wall are kept (interior walls)
+    vectorize_walls()   straight horizontal/vertical runs -> wall rectangles with
+                        measured thickness; skeleton walk only for leftovers
+    detect_openings()   gaps between facing wall ends; thin lines across the gap
+                        = window, empty gap = door
+    extract_rooms()     regions enclosed by walls + opening closers
     parse_raster()      assembles the above into a NormalizedFloorplan
 
 Scale
@@ -33,7 +37,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from app.models import NormalizedFloorplan, Point, Room, Wall
+from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
 
 # Canonical working resolution: thresholds (wall thickness, speckle size) are
 # expressed in pixels, so images are normalised to this long-side length first.
@@ -241,12 +245,27 @@ def isolate_walls(ink: np.ndarray) -> tuple[np.ndarray, float]:
         return np.zeros_like(ink), 0.0
 
     half_threshold = _wall_half_threshold(ridge)
+    low_threshold = _medium_stroke_threshold(ridge, half_threshold)
 
-    thick = dt >= half_threshold
-    # Grow the thick ridge back to the full stroke width.
-    radius = max(1, int(math.ceil(half_threshold)))
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
-    wall = (binary > 0) & cv2.dilate(thick.astype(np.uint8), kernel)
+    # Hysteresis: strokes above the wall cutoff are walls; medium strokes count
+    # too when they connect to one. Interior walls are often a third as thick as
+    # exterior walls and fall under the cutoff, but they always join a wall;
+    # furniture and text are thinner than `low_threshold`.
+    sure = (dt >= half_threshold).astype(np.uint8)
+    medium = (dt >= low_threshold).astype(np.uint8)
+    n, labels = cv2.connectedComponents(medium, connectivity=8)
+    keep = np.zeros(n, dtype=bool)
+    keep[np.unique(labels[sure > 0])] = True
+    keep[0] = False
+    added = (keep[labels] & (sure == 0)).astype(np.uint8)
+
+    # Grow each ridge back to its own full stroke width.
+    def grow(mask, half):
+        radius = max(1, int(math.ceil(half)))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+        return cv2.dilate(mask, kernel) > 0
+
+    wall = (binary > 0) & (grow(sure, half_threshold) | grow(added, low_threshold))
 
     # Bridge hairline gaps (anti-aliasing, scan breaks) without closing doorways.
     close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
@@ -267,6 +286,17 @@ def _wall_half_threshold(ridge: np.ndarray) -> float:
     and drops entire interior walls), so this stays a fixed rule on purpose.
     """
     return float(max(1.5, 0.50 * np.percentile(ridge, 85)))
+
+
+def _medium_stroke_threshold(ridge: np.ndarray, half_threshold: float) -> float:
+    """Lower cutoff for the hysteresis step: clearly thicker than the dominant
+    (thinnest common) stroke, which is text and furniture linework."""
+    bins = np.arange(0.0, float(ridge.max()) + 1.0, 0.5)
+    if bins.size < 2:
+        return half_threshold
+    hist, edges = np.histogram(ridge, bins=bins)
+    mode = float(edges[int(np.argmax(hist))] + 0.25)
+    return float(min(half_threshold, max(2.0, 1.75 * mode)))
 
 
 def _median_thickness(wall: np.ndarray, dt: np.ndarray, fallback: float) -> float:
@@ -372,8 +402,259 @@ def _walk_skeleton(
 
 
 # ---------------------------------------------------------------------------
+# 4b. Straight-run wall extraction (preferred over the skeleton walk)
+# ---------------------------------------------------------------------------
+# A wall segment in canonical pixels: ((x0, y0), (x1, y1), thickness_px).
+WallSeg = tuple[tuple[float, float], tuple[float, float], float]
+
+
+def ridge_thickness(wall: np.ndarray) -> float:
+    """Typical full wall thickness in px: 2 x distance-transform on the ridge.
+
+    The mean distance over *all* wall pixels is ~1/4 of the thickness (pixels
+    near the edge dominate), which made the scale estimate ~2x too coarse; the
+    ridge (local maxima) is where the distance equals half the thickness.
+    """
+    binary = (wall > 0).astype(np.uint8)
+    if not binary.any():
+        return 0.0
+    dt = cv2.distanceTransform(binary, cv2.DIST_L2, 5)
+    ridge = (dt >= cv2.dilate(dt, np.ones((3, 3), np.uint8))) & (dt >= 1.0)
+    samples = dt[ridge]
+    if samples.size == 0:
+        return float(2.0 * dt.max())
+    return float(2.0 * np.median(samples))
+
+
+def vectorize_walls(wall: np.ndarray, thickness_px: float | None = None) -> list[WallSeg]:
+    """Wall mask -> straight wall segments with their own thickness.
+
+    Plans are overwhelmingly axis-aligned, so horizontal and vertical runs are
+    pulled out with long morphological openings: each run becomes one exact
+    rectangle (ends at the drawn wall ends, centre line in the middle of the
+    stroke, thickness measured). That is what makes door/window gaps measurable
+    and the 3D walls meet cleanly. Whatever is left (diagonal or curved walls)
+    goes through the skeleton walk.
+    """
+    binary = (wall > 0).astype(np.uint8)
+    if not binary.any():
+        return []
+    t = thickness_px or ridge_thickness(binary)
+    t = max(2.0, float(t))
+    run = max(9, int(round(2.5 * t)))
+
+    horizontal = cv2.morphologyEx(binary, cv2.MORPH_OPEN, np.ones((1, run), np.uint8))
+    vertical = cv2.morphologyEx(binary, cv2.MORPH_OPEN, np.ones((run, 1), np.uint8))
+
+    segments: list[WallSeg] = []
+    segments += _runs(horizontal, t, run, binary)
+    segments += [((a[1], a[0]), (b[1], b[0]), th)
+                 for a, b, th in _runs(vertical.T, t, run, binary.T)]
+    segments = _merge_collinear(segments, t)
+
+    # Leftovers: diagonal walls, short piers between openings.
+    covered = cv2.dilate(cv2.bitwise_or(horizontal, vertical), np.ones((5, 5), np.uint8))
+    residual = cv2.bitwise_and(binary, cv2.bitwise_not(covered * 255) // 255)
+    residual = cv2.morphologyEx(residual, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(residual, connectivity=8)
+    for label in range(1, n):
+        x, y, bw, bh, area = (int(v) for v in stats[label])
+        long_side, short_side = max(bw, bh), min(bw, bh)
+        # Short piers (wall between an opening and a corner) are judged by
+        # their own thickness, which can be far below the typical wall.
+        if area < 0.5 * t * t or long_side < max(6, 1.5 * short_side):
+            continue
+        if area >= 0.7 * bw * bh:
+            # Axis-aligned stub: one bar along its bounding box.
+            if bw >= bh:
+                segments.append(((x, y + bh / 2.0), (x + bw, y + bh / 2.0), float(bh)))
+            else:
+                segments.append(((x + bw / 2.0, y), (x + bw / 2.0, y + bh), float(bw)))
+            continue
+        component = (labels == label).astype(np.uint8) * 255
+        local_t = ridge_thickness(component) or t
+        for a, b in _walk_skeleton(_thin(component), min_len_px=max(12.0, 2 * t), eps_px=1.5):
+            segments.append((a, b, local_t))
+    return segments
+
+
+def _runs(mask: np.ndarray, t: float, min_len: int, source: np.ndarray) -> list[WallSeg]:
+    """Horizontal bars of `mask`: one segment per straight run of a component.
+
+    Position comes from `mask` (the opened, run-only image); thickness and
+    centre line are re-measured on `source` (the full wall mask), because the
+    opening can shave a short wall down to a sliver.
+    """
+    out: list[WallSeg] = []
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    for label in range(1, n):
+        x, y, bw, bh, _area = (int(v) for v in stats[label])
+        sub = labels[y:y + bh, x:x + bw] == label
+        counts = sub.sum(axis=0)
+        cols = np.nonzero(counts)[0]
+        if cols.size == 0:
+            continue
+        first = np.argmax(sub, axis=0)
+        last = bh - 1 - np.argmax(sub[::-1], axis=0)
+        centre = (first + last + 1) / 2.0
+
+        # Split where the centre line steps (two bars joined end to end).
+        tol = max(2.0, t / 2.0)
+        start = 0
+        groups = []
+        for k in range(1, cols.size + 1):
+            if (k == cols.size or cols[k] - cols[k - 1] > 2
+                    or abs(centre[cols[k]] - np.median(centre[cols[start:k]])) > tol):
+                groups.append(cols[start:k])
+                start = k
+        for group in groups:
+            if group.size == 0 or group[-1] - group[0] + 1 < min_len:
+                continue
+            yc = y + float(np.median(centre[group]))
+            thickness, yc = _measure_across(source, x + group, yc, t)
+            out.append(((float(x + group[0]), yc), (float(x + group[-1] + 1), yc), thickness))
+    return out
+
+
+def _measure_across(source: np.ndarray, columns: np.ndarray, yc: float,
+                    t: float) -> tuple[float, float]:
+    """Median stroke thickness and centre across a horizontal run, measured on
+    the full mask: the contiguous ink through the centre row in each column."""
+    h = source.shape[0]
+    row = int(min(h - 1, max(0, round(yc - 0.5))))
+    reach = int(math.ceil(2 * t)) + 2
+    thick, centres = [], []
+    for col in columns[:: max(1, columns.size // 64)]:
+        column = source[max(0, row - reach): min(h, row + reach + 1), col]
+        offset = row - max(0, row - reach)
+        if offset >= column.size or not column[offset]:
+            continue
+        top = offset
+        while top > 0 and column[top - 1]:
+            top -= 1
+        bottom = offset
+        while bottom < column.size - 1 and column[bottom + 1]:
+            bottom += 1
+        thick.append(bottom - top + 1)
+        centres.append(max(0, row - reach) + (top + bottom + 1) / 2.0)
+    if not thick:
+        return 1.0, yc
+    return float(np.median(thick)), float(np.median(centres))
+
+
+def _merge_collinear(segments: list[WallSeg], t: float) -> list[WallSeg]:
+    """Join axis-aligned bars on the same line separated by a hairline break."""
+    horizontal = [s for s in segments if abs(s[0][1] - s[1][1]) < 1e-6]
+    vertical = [s for s in segments if abs(s[0][0] - s[1][0]) < 1e-6 and s not in horizontal]
+    other = [s for s in segments if s not in horizontal and s not in vertical]
+    max_break = max(2.0, 0.3 * t)
+
+    def merge(items, along, across):
+        items = sorted(items, key=lambda s: (round(s[0][across] / max(1.0, t / 2)), s[0][along]))
+        out: list[list] = []
+        for a, b, th in items:
+            lo, hi = sorted((a[along], b[along]))
+            c = a[across]
+            for seg in out:
+                if (abs(seg[2] - c) <= max(2.0, t / 2) and lo - seg[1] <= max_break
+                        and hi >= seg[0] and abs(seg[3] - th) <= max(2.0, 0.5 * max(seg[3], th))):
+                    seg[1] = max(seg[1], hi)
+                    seg[0] = min(seg[0], lo)
+                    break
+            else:
+                out.append([lo, hi, c, th])
+        result = []
+        for lo, hi, c, th in out:
+            if along == 0:
+                result.append(((lo, c), (hi, c), th))
+            else:
+                result.append(((c, lo), (c, hi), th))
+        return result
+
+    return merge(horizontal, 0, 1) + merge(vertical, 1, 0) + other
+
+
+# ---------------------------------------------------------------------------
+# 4c. Openings: classify wall gaps as doors or windows
+# ---------------------------------------------------------------------------
+MIN_OPENING_M = 0.45
+MAX_OPENING_M = 3.0
+
+
+def detect_openings(ink: np.ndarray, segments: list[WallSeg], ppm_canon: float):
+    """Gaps between facing wall ends -> [(kind, a, b, confidence, thickness_px)].
+
+    Plans draw a window as thin parallel lines (glass/frame) spanning the gap,
+    and a door as an empty gap with a thin leaf and swing arc *beside* it. So:
+    at least two thin lines running the full gap = window, otherwise door.
+    """
+    from app.parsers.openings import find_wall_gaps
+
+    if not segments or ppm_canon <= 0:
+        return []
+    lines = [(a, b) for a, b, _ in segments]
+    gaps = find_wall_gaps(lines, MIN_OPENING_M * ppm_canon, MAX_OPENING_M * ppm_canon,
+                          merge_distance=0.0)
+    found = []
+    for gap in gaps:
+        thickness = _gap_thickness(gap, segments)
+        kind, confidence = _classify_gap(ink, gap, thickness)
+        found.append((kind, gap.start, gap.end, confidence, thickness))
+    return found
+
+
+def _gap_thickness(gap, segments: list[WallSeg]) -> float:
+    """Thickness of the walls whose ends bound the gap."""
+    best = []
+    for a, b, th in segments:
+        for end in (a, b):
+            for p in (gap.start, gap.end):
+                if math.hypot(end[0] - p[0], end[1] - p[1]) < 1.0:
+                    best.append(th)
+    return float(np.median(best)) if best else 6.0
+
+
+def _classify_gap(ink: np.ndarray, gap, thickness: float) -> tuple[str, float]:
+    h, w = ink.shape
+    (ax, ay), (bx, by) = gap.start, gap.end
+    length = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    nx, ny = -uy, ux
+    half = thickness / 2.0 + 2.0
+    # Sample a (across x along) grid over the gap, skipping the jambs.
+    along = np.linspace(0.1 * length, 0.9 * length, max(8, int(0.8 * length)))
+    across = np.arange(-half, half + 0.5, 1.0)
+    xs = ax + ux * along[None, :] + nx * across[:, None]
+    ys = ay + uy * along[None, :] + ny * across[:, None]
+    inside = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+    xi = np.clip(np.round(xs).astype(int), 0, w - 1)
+    yi = np.clip(np.round(ys).astype(int), 0, h - 1)
+    filled = (ink[yi, xi] > 0) & inside
+    coverage = filled.mean(axis=1)            # per across-offset: share of the gap inked
+    spanning = coverage >= 0.7
+    # Count separate lines (runs of spanning rows).
+    line_count = int(np.sum(spanning[1:] & ~spanning[:-1]) + (1 if spanning[0] else 0))
+    if line_count >= 2:
+        return "window", 0.8
+    return "door", 0.7
+
+
+# ---------------------------------------------------------------------------
 # 5. Rooms (enclosed background regions)
 # ---------------------------------------------------------------------------
+def barrier_mask(shape, wall: np.ndarray, segments: list[WallSeg], closers) -> np.ndarray:
+    """Walls + the vectorised wall rectangles + a line across every opening.
+
+    Rooms are the white regions this encloses: furniture and text no longer
+    split rooms (they are not in it), and doorways no longer merge them.
+    """
+    barrier = (wall > 0).astype(np.uint8) * 255
+    for a, b, th in list(segments) + list(closers):
+        cv2.line(barrier, (int(round(a[0])), int(round(a[1]))),
+                 (int(round(b[0])), int(round(b[1]))), 255, max(1, int(round(th))))
+    return barrier
+
+
 def extract_rooms(ink: np.ndarray, min_area_px: int | None = None) -> list[np.ndarray]:
     """Room candidates = background components not touching the image border.
 
@@ -425,15 +706,23 @@ def parse_raster(
     extract_room_geometry: bool = True,
     min_room_area_m2: float = 1.0,
 ) -> NormalizedFloorplan:
-    """Raster blueprint -> NormalizedFloorplan in metres (y-up)."""
+    """Raster blueprint -> NormalizedFloorplan in metres (y-up).
+
+    Walls are straight runs with their measured thickness; doors and windows are
+    the gaps between facing wall ends (window = thin glazing lines across the
+    gap); rooms are the regions enclosed by walls *and* openings.
+    """
+    from app.parsers.openings import nearest_wall_index
+
     rgb = load_raster(path, dpi=dpi)
     ink, (orig_h, orig_w, factor) = preprocess(rgb, deskew=deskew)
 
-    wall_mask, thickness_canon = isolate_walls(ink)
+    wall_mask, _ = isolate_walls(ink)
     if not wall_mask.any():
         raise ValueError("No walls detected — is this a floor plan?")
 
-    segments, skeleton = mask_to_segments(wall_mask)
+    thickness_canon = ridge_thickness(wall_mask)
+    segments = vectorize_walls(wall_mask, thickness_canon)
     if not segments:
         raise ValueError("Walls detected but no centrelines could be extracted.")
 
@@ -443,7 +732,8 @@ def parse_raster(
     # --- scale ------------------------------------------------------------
     ppm = pixels_per_meter
     if ppm is None:
-        thickness_orig = thickness_canon * scale_factor
+        typical = _length_weighted_median(segments) or thickness_canon
+        thickness_orig = typical * scale_factor
         ppm = thickness_orig / assumed_wall_m if thickness_orig > 0 else 50.0
         ppm = float(min(max(ppm, 5.0), 1000.0))
         warnings.append(
@@ -452,6 +742,7 @@ def parse_raster(
         )
     elif ppm <= 0:
         raise ValueError("pixels_per_meter must be positive")
+    ppm_canon = ppm * factor  # canonical px per metre
 
     def to_plan(x_can: float, y_can: float) -> tuple[float, float]:
         x_px = x_can * scale_factor
@@ -459,15 +750,42 @@ def parse_raster(
         return (x_px / ppm, (orig_h - y_px) / ppm)
 
     walls = []
-    for a, b in segments:
+    for a, b, th in segments:
         ax, ay = to_plan(*a)
         bx, by = to_plan(*b)
-        walls.append(Wall(start=Point(x=ax, y=ay), end=Point(x=bx, y=by)))
+        walls.append(Wall(start=Point(x=ax, y=ay), end=Point(x=bx, y=by),
+                          thickness_m=round(th / ppm_canon, 3)))
 
+    # --- doors / windows ----------------------------------------------------
+    openings: list[Opening] = []
+    closers = []
+    # Window glazing is drawn in hairlines that binarisation (OTSU) often loses
+    # on blurred/JPEG scans, so gaps are read from the greyscale image.
+    line_ink = ink if deskew else _faint_ink(rgb, ink.shape)
+    for kind, a, b, confidence, th in detect_openings(line_ink, segments, ppm_canon):
+        ax, ay = to_plan(*a)
+        bx, by = to_plan(*b)
+        openings.append(Opening(
+            kind=kind, start=Point(x=ax, y=ay), end=Point(x=bx, y=by),
+            width_m=round(math.hypot(bx - ax, by - ay), 3),
+            wall_index=nearest_wall_index(walls, (ax, ay), (bx, by), 0.5),
+            confidence=confidence,
+        ))
+        closers.append((a, b, th))
+
+    # --- rooms ----------------------------------------------------------------
     rooms: list[Room] = []
     if extract_room_geometry:
+        barrier = barrier_mask(ink.shape, wall_mask, segments, closers)
+        rings = extract_rooms(barrier)
+        if not rings:
+            # Walls do not close (a gap wider than any opening): fall back to
+            # the raw drawing, where door leaves and furniture may still close it.
+            rings = extract_rooms(ink)
+            if rings:
+                warnings.append("Walls do not enclose the rooms; rooms traced from the raw drawing.")
         dropped = 0
-        for i, ring in enumerate(extract_rooms(ink)):
+        for i, ring in enumerate(rings):
             pts = []
             for x, y in ring:
                 px, py = to_plan(float(x), float(y))
@@ -476,18 +794,18 @@ def parse_raster(
             if area_m2 <= 0:
                 continue
             # Text counters, furniture loops and hatching cells enclose a few
-            # m² at most; real rooms are much larger. Phase 3 refines this.
+            # m² at most; real rooms are much larger.
             if area_m2 < min_room_area_m2:
                 dropped += 1
                 continue
             rooms.append(Room(
-                id=f"room_{i}", label=None, polygon=pts,
+                id=f"room_{len(rooms)}", label=None, polygon=pts,
                 area_m2=round(area_m2, 3), inferred=True,
             ))
         if dropped:
             warnings.append(
                 f"Dropped {dropped} enclosed regions smaller than "
-                f"{min_room_area_m2:.1f} m² (text counters, furniture, hatching)."
+                f"{min_room_area_m2:.1f} m² (closets, shafts, drawing artefacts)."
             )
         if not rooms:
             warnings.append("No enclosed room regions found (open plan or doorways everywhere).")
@@ -500,16 +818,50 @@ def parse_raster(
     if not xs:
         raise ValueError("Floor plan produced no geometry.")
 
-    warnings.insert(0, "Raster plan: rooms inferred from enclosed regions (Phase 3 refines).")
+    doors = sum(1 for o in openings if o.kind == "door")
+    warnings.insert(0, (
+        f"Raster plan (OpenCV): {len(walls)} walls, {len(rooms)} rooms, {doors} doors, "
+        f"{len(openings) - doors} windows. Openings are wall gaps: thin lines across "
+        "the gap = window, empty gap = door."
+    ))
     return NormalizedFloorplan(
         source_format="raster",
         units="m",
         bounds=(min(xs), min(ys), max(xs), max(ys)),
         walls=walls,
         rooms=rooms,
+        openings=openings,
         pixels_per_meter=ppm,
         warnings=warnings,
     )
+
+
+def _faint_ink(rgb: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """Ink mask at canonical size that keeps light/blurred hairlines: any pixel
+    noticeably darker than the paper."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    h, w = shape
+    if gray.shape != (h, w):
+        gray = cv2.resize(gray, (w, h), interpolation=cv2.INTER_AREA)
+    paper = float(np.percentile(gray, 90))
+    dark = float(np.percentile(gray, 1))
+    if paper - dark < 30:
+        return np.zeros((h, w), np.uint8)
+    return ((gray < paper - 0.25 * (paper - dark)) * 255).astype(np.uint8)
+
+
+def _length_weighted_median(segments: list[WallSeg]) -> float:
+    """Wall thickness that most of the wall *length* has."""
+    if not segments:
+        return 0.0
+    items = sorted((th, math.hypot(b[0] - a[0], b[1] - a[1])) for a, b, th in segments)
+    total = sum(length for _, length in items)
+    acc = 0.0
+    for th, length in items:
+        acc += length
+        if acc >= total / 2.0:
+            return float(th)
+    return float(items[-1][0])
 
 
 def _polygon_area_m2(pts: list[Point]) -> float:

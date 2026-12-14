@@ -69,9 +69,34 @@ def _wall_polygon(wall, thickness: float) -> Polygon:
     return line.buffer(thickness / 2.0, cap_style=2, join_style=2)
 
 
+def _thickness(wall, opts: MeshOptions) -> float:
+    """Measured thickness when the parser has one, else the caller's default."""
+    t = getattr(wall, "thickness_m", None)
+    return float(t) if t and t > 0 else opts.wall_thickness_m
+
+
+def _opening_thickness(floorplan: NormalizedFloorplan, opening, opts: MeshOptions) -> float:
+    index = opening.wall_index
+    if index is not None and 0 <= index < len(floorplan.walls):
+        return _thickness(floorplan.walls[index], opts)
+    return opts.wall_thickness_m
+
+
 def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
-    """Return (wall_polygon, floor_polygon) as shapely geoms in plan coords."""
-    wall_parts = [_wall_polygon(w, opts.wall_thickness_m) for w in floorplan.walls]
+    """Return (wall_polygon, floor_polygon) as shapely geoms in plan coords.
+
+    Parsers leave a gap in the wall line at every door/window; the wall is
+    filled back in across each opening here, so that the band cut in
+    `_wall_meshes` leaves a lintel above doors and a sill + head around windows
+    (instead of full-height holes).
+    """
+    wall_parts = [_wall_polygon(w, _thickness(w, opts)) for w in floorplan.walls]
+    if opts.include_openings:
+        for opening in floorplan.openings:
+            filler = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts),
+                                      margin=0.0)
+            if filler is not None:
+                wall_parts.append(filler)
     wall_geom = unary_union(wall_parts) if wall_parts else None
 
     floor_geom = None
@@ -118,7 +143,8 @@ def _extrude_to_world(geom, height: float) -> list[trimesh.Trimesh]:
 
 
 # --- Openings ---------------------------------------------------------------
-def _opening_polygon(opening, thickness: float) -> Polygon | None:
+def _opening_polygon(opening, thickness: float,
+                     margin: float = OPENING_CUT_MARGIN_M) -> Polygon | None:
     """2D footprint of a door/window void: the gap segment, wall-thickness wide."""
     start = (opening.start.x, opening.start.y)
     end = (opening.end.x, opening.end.y)
@@ -134,7 +160,7 @@ def _opening_polygon(opening, thickness: float) -> Polygon | None:
     end = (end[0] + ux * OPENING_LENGTH_MARGIN_M, end[1] + uy * OPENING_LENGTH_MARGIN_M)
 
     line = LineString([start, end])
-    return line.buffer(thickness / 2.0 + OPENING_CUT_MARGIN_M, cap_style=2)
+    return line.buffer(thickness / 2.0 + margin, cap_style=2)
 
 
 def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
@@ -149,7 +175,7 @@ def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
             z1 = min(opts.window_head_m, top)
         if z1 - z0 <= 1e-3:
             continue
-        footprint = _opening_polygon(opening, opts.wall_thickness_m)
+        footprint = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts))
         if footprint is not None:
             cuts.append((z0, z1, footprint))
     return cuts
@@ -206,9 +232,25 @@ def _combine(meshes: list[trimesh.Trimesh]) -> trimesh.Trimesh | None:
     return trimesh.util.concatenate(meshes)
 
 
+def _validate(opts: MeshOptions) -> None:
+    """Reject options that would silently produce a broken model."""
+    if opts.wall_height_m <= 0:
+        raise ValueError("wall_height_m must be positive")
+    if opts.wall_thickness_m <= 0:
+        raise ValueError("wall_thickness_m must be positive")
+    if opts.slab_m <= 0:
+        raise ValueError("slab_m must be positive")
+    if opts.include_openings:
+        if not 0 < opts.door_height_m:
+            raise ValueError("door_height_m must be positive")
+        if not 0 <= opts.window_sill_m < opts.window_head_m:
+            raise ValueError("window_sill_m must be >= 0 and below window_head_m")
+
+
 def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None):
     """Build a named trimesh.Scene ('walls', 'floors', optional 'ceiling')."""
     opts = opts or MeshOptions()
+    _validate(opts)
     warnings = list(floorplan.warnings)
 
     wall_geom, floor_geom = _plan_geometry(floorplan, opts)

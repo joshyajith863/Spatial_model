@@ -26,8 +26,10 @@ These Pydantic shapes appear across endpoints (`app/models.py`).
 
 ### `Wall`
 ```json
-{ "start": { "x": 0.0, "y": 0.0 }, "end": { "x": 8.0, "y": 0.0 } }
+{ "start": { "x": 0.0, "y": 0.0 }, "end": { "x": 8.0, "y": 0.0 }, "thickness_m": 0.25 }
 ```
+`thickness_m` is the measured wall thickness (raster engines, double-line DXF); `null` means
+the mesh uses `wall_thickness_m`.
 
 ### `Room`
 | Field | Type | Notes |
@@ -58,7 +60,7 @@ The single intermediate representation every parser converges to.
 | `bounds` | `[minx, miny, maxx, maxy]` | 4-tuple, metres |
 | `walls` | `Wall[]` | |
 | `rooms` | `Room[]` | may be empty (rooms not yet inferred — see Phase 3) |
-| `openings` | `Opening[]` | doors/windows; empty unless the YOLO engine ran |
+| `openings` | `Opening[]` | doors/windows from every parser (DXF names/arcs, OpenCV wall gaps, YOLO masks) |
 | `pixels_per_meter` | float \| null | raster only: the px/m the image was measured at (drives `/calibrate`); null for DXF/sample |
 | `exits` | `string[]` | room ids the user marked as building exits (via `PATCH`); egress prefers them over the leaf-room guess |
 | `warnings` | `string[]` | parser caveats |
@@ -319,7 +321,7 @@ Extrude a stored blueprint's floorplan (or a built-in sample) into a 3D GLB, sav
   | `blueprint_id` | string \| null | null | build from an uploaded blueprint |
   | `sample` | bool | false | build the synthetic sample instead |
   | `wall_height_m` | float | `2.7` | extrusion height for walls |
-  | `wall_thickness_m` | float | `0.15` | wall centrelines are buffered by half this |
+  | `wall_thickness_m` | float | `0.15` | default for walls with no measured `thickness_m` |
   | `include_floors` | bool | true | extrude room polygons as floor slabs |
   | `include_ceiling` | bool | false | add a ceiling slab at wall height |
   | `include_openings` | bool | true | cut detected doors/windows out of the walls |
@@ -328,8 +330,9 @@ Extrude a stored blueprint's floorplan (or a built-in sample) into a 3D GLB, sav
   | `window_head_m` | float | `2.10` | top of the window void (lintel is kept) |
 
   Provide either `blueprint_id` **or** set `sample: true`.
-  Openings come from the parsed floorplan, so they only exist for raster uploads parsed with
-  `engine=yolo`; `include_openings: false` gives the old solid-wall model for comparison.
+  Openings come from the parsed floorplan (any parser); `include_openings: false` gives a
+  solid-wall model for comparison. Heights/thickness must be positive and the window sill
+  below the head, else 422.
 - **Output (200):** `MeshResponse`
   ```json
   {
@@ -398,7 +401,7 @@ Deterministic screening (WORKPLAN Phase 10, minimal): per-window compass orienta
 room, summer-noon sun height from latitude, and a cross-ventilation check. **No LLM and no
 invented code numbers** — every limit is stated as a rule of thumb in `basis`.
 
-Requires window openings, so it works on YOLO raster uploads (DXF/OpenCV plans have none).
+Requires window openings (any parser that found windows: DXF, OpenCV or YOLO).
 
 - **Input (JSON):**
   ```json

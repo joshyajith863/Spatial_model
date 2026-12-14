@@ -76,7 +76,11 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
     def point(p: Point) -> Point:
         return Point(x=p.x * factor, y=p.y * factor)
 
-    walls = [Wall(start=point(w.start), end=point(w.end)) for w in floorplan.walls]
+    walls = [
+        Wall(start=point(w.start), end=point(w.end),
+             thickness_m=None if w.thickness_m is None else round(w.thickness_m * factor, 4))
+        for w in floorplan.walls
+    ]
     rooms = [
         Room(
             id=room.id,

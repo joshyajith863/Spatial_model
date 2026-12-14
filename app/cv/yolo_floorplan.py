@@ -6,9 +6,10 @@ This path asks the trained model instead, which also knows doors and windows:
 
     load_raster()          image (or PDF page @ ~200 DPI) -> RGB array
     predict()              one YOLO11-seg pass: floor / wall / door / window masks
-    wall centrelines       mask union -> skeleton -> polyline walk (reuses raster.py)
+    wall centrelines       straight runs with measured thickness (raster.vectorize_walls)
     rooms                  floor mask minus walls and doors -> components -> polygons
-    openings               door/window masks -> min-area-rect long axis -> segment
+    openings               door/window masks -> the wall gap they sit in (else mask long axis);
+                           wall gaps the model missed are classified from the image
 
 Scale is handled exactly like the OpenCV path: `pixels_per_meter` from the
 caller (Phase 2 two-point calibration), else estimated from median wall
@@ -37,6 +38,7 @@ import numpy as np
 
 from app.cv import raster
 from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
+from app.parsers.openings import find_wall_gaps, nearest_wall_index
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -205,16 +207,6 @@ def _component_polygons(free: np.ndarray, min_area_px: int) -> list[np.ndarray]:
     return polygons
 
 
-def _point_segment_distance(px: float, py: float, ax: float, ay: float,
-                            bx: float, by: float) -> float:
-    dx, dy = bx - ax, by - ay
-    if dx == 0 and dy == 0:
-        return math.hypot(px - ax, py - ay)
-    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
-    t = max(0.0, min(1.0, t))
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
-
-
 def _wall_gap_segment(
     door_mask: np.ndarray,
     endpoints: list[tuple[float, float]],
@@ -266,6 +258,31 @@ def _wall_gap_segment(
     return best[1], best[2]
 
 
+def _gap_in_mask(mask: np.ndarray, gaps, taken: list[bool], reach_px: float = 4.0):
+    """The untaken wall gap whose midpoint lies in (or touches) the mask; the
+    one nearest the mask's centroid wins. Marks it taken."""
+    ys, xs = np.nonzero(mask)
+    if xs.size == 0 or not gaps:
+        return None
+    h, w = mask.shape
+    distance = cv2.distanceTransform(cv2.bitwise_not(mask), cv2.DIST_L2, 5)
+    cx, cy = float(xs.mean()), float(ys.mean())
+    best, best_d = None, math.inf
+    for index, gap in enumerate(gaps):
+        if taken[index]:
+            continue
+        mx, my = gap.midpoint
+        if distance[_clamp(my, h), _clamp(mx, w)] > reach_px:
+            continue
+        d = math.hypot(mx - cx, my - cy)
+        if d < best_d:
+            best, best_d = index, d
+    if best is None:
+        return None
+    taken[best] = True
+    return gaps[best].start, gaps[best].end
+
+
 def _clamp(value: float, size: int) -> int:
     return max(0, min(size - 1, int(round(value))))
 
@@ -308,19 +325,23 @@ def parse_raster_yolo(
             "Try ?engine=opencv or lower conf."
         )
 
-    segments, skeleton = raster.mask_to_segments(
-        wall_mask, min_len_px=max(12.0, MIN_SEGMENT_FRAC * max(h, w)),
-    )
+    # Straight wall runs with measured thickness (raster.vectorize_walls): the
+    # skeleton walk left wobbly, broken centre lines on blobby model masks.
+    thickness_px = raster.ridge_thickness(wall_mask)
+    min_len = max(12.0, MIN_SEGMENT_FRAC * max(h, w))
+    wall_segs = [
+        (a, b, th) for a, b, th in raster.vectorize_walls(wall_mask, thickness_px)
+        if math.hypot(b[0] - a[0], b[1] - a[1]) >= min_len
+    ]
+    segments = [(a, b) for a, b, _ in wall_segs]
     if not segments:
         raise ValueError("YOLO walls detected but no centrelines could be extracted.")
 
     # --- scale ------------------------------------------------------------
     warnings: list[str] = []
-    thickness_px = 0.0
-    distance = cv2.distanceTransform((wall_mask > 0).astype(np.uint8), cv2.DIST_L2, 5)
-    samples = distance[skeleton > 0]
-    if samples.size:
-        thickness_px = 2.0 * float(np.median(samples))
+    typical = raster._length_weighted_median(wall_segs) or thickness_px
+    if typical > 0:
+        thickness_px = typical
 
     ppm = pixels_per_meter
     if ppm is None:
@@ -335,10 +356,11 @@ def parse_raster_yolo(
         return (x_px / ppm, (h - y_px) / ppm)
 
     walls = []
-    for a, b in segments:
+    for a, b, th in wall_segs:
         ax, ay = to_plan(*a)
         bx, by = to_plan(*b)
-        walls.append(Wall(start=Point(x=ax, y=ay), end=Point(x=bx, y=by)))
+        walls.append(Wall(start=Point(x=ax, y=ay), end=Point(x=bx, y=by),
+                          thickness_m=round(th / ppm, 3)))
 
     # --- rooms ------------------------------------------------------------
     barriers = wall_mask.copy()
@@ -367,26 +389,15 @@ def parse_raster_yolo(
 
     # --- openings ---------------------------------------------------------
     openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments)
+    missed = _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm)
+    openings += missed
 
     # Attach each opening to the nearest wall (Phase 4 cuts there in 3D).
     unmatched = 0
     for opening in openings:
-        mx = (opening.start.x + opening.end.x) / 2.0
-        my = (opening.start.y + opening.end.y) / 2.0
-        best, best_d = None, WALL_MATCH_M
-        for index, wall in enumerate(walls):
-            d = min(
-                _point_segment_distance(mx, my, wall.start.x, wall.start.y,
-                                        wall.end.x, wall.end.y),
-                _point_segment_distance(opening.start.x, opening.start.y,
-                                        wall.start.x, wall.start.y,
-                                        wall.end.x, wall.end.y),
-                _point_segment_distance(opening.end.x, opening.end.y,
-                                        wall.start.x, wall.start.y,
-                                        wall.end.x, wall.end.y),
-            )
-            if d <= best_d:
-                best, best_d = index, d
+        # Parallel walls only: the perpendicular wall at a jamb is just as close.
+        best = nearest_wall_index(walls, (opening.start.x, opening.start.y),
+                                  (opening.end.x, opening.end.y), WALL_MATCH_M)
         if best is None:
             unmatched += 1
         else:
@@ -409,6 +420,11 @@ def parse_raster_yolo(
         warnings.append("No doors detected — adjacency falls back to room proximity.")
     if unmatched:
         warnings.append(f"{unmatched} opening(s) were not close to any wall (wall_index=None).")
+    if missed:
+        warnings.append(
+            f"{len(missed)} wall gap(s) the model did not label were added from the image "
+            "(thin lines across = window, else door; confidence <= 0.5)."
+        )
 
     xs = [p.x for wall in walls for p in (wall.start, wall.end)]
     ys = [p.y for wall in walls for p in (wall.start, wall.end)]
@@ -433,6 +449,24 @@ def parse_raster_yolo(
     )
 
 
+def _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm) -> list[Opening]:
+    """Wall gaps with no YOLO door/window in them, classified like the OpenCV path."""
+    h, w = rgb.shape[:2]
+    candidates = raster.detect_openings(raster._faint_ink(rgb, (h, w)), wall_segs, ppm)
+    added: list[Opening] = []
+    for kind, a, b, _confidence, _th in candidates:
+        (ax, ay), (bx, by) = to_plan(*a), to_plan(*b)
+        mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+        if any(math.hypot(mx - (o.start.x + o.end.x) / 2.0, my - (o.start.y + o.end.y) / 2.0)
+               < max(OPENING_MERGE_M, 0.5 * o.width_m) for o in openings + added):
+            continue
+        added.append(Opening(
+            kind=kind, start=Point(x=ax, y=ay), end=Point(x=bx, y=by),
+            width_m=round(math.hypot(bx - ax, by - ay), 3), confidence=0.5,
+        ))
+    return added
+
+
 def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
                           segments) -> list[Opening]:
     """Door/window masks -> deduplicated Opening segments in plan coordinates."""
@@ -452,6 +486,10 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
     polygons = result.masks.xy
     classes = result.boxes.cls.cpu().numpy().astype(int)
     confidences = result.boxes.conf.cpu().numpy()
+    # Wall gaps (facing wall ends) are the best witness of where an opening is:
+    # exact width, on the wall line, whatever shape the mask has.
+    gaps = find_wall_gaps(segments, 0.3 * ppm, 3.0 * ppm, merge_distance=0.0)
+    taken = [False] * len(gaps)
 
     openings: list[Opening] = []
     for polygon, cls, score in zip(polygons, classes, confidences):
@@ -462,7 +500,9 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
         # Prefer the wall-gap witness; fall back to the mask's own long axis.
         mask = np.zeros((img_h, img_w), np.uint8)
         cv2.fillPoly(mask, [np.round(np.asarray(polygon)).astype(np.int32)], 255)
-        segment = _wall_gap_segment(mask, endpoints, ppm) if endpoints else None
+        segment = _gap_in_mask(mask, gaps, taken)
+        if segment is None and endpoints:
+            segment = _wall_gap_segment(mask, endpoints, ppm)
         if segment is None:
             segment = opening_segment(polygon)
         if segment is None:

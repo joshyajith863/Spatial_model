@@ -134,8 +134,10 @@ python main.py                               # interactive loader (train / load 
 - [x] **Raster ingestion wired into the API** — `?engine=auto|yolo|opencv`; `auto` uses the
       fine-tuned checkpoint when present and silently degrades to OpenCV if the model fails
       on an unusual drawing (`?conf=` tunes the threshold).
-- [ ] Shapely `polygonize` + wall-network faces to replace the enclosed-region heuristic
-      (OpenCV engine only — the YOLO engine gets rooms from the floor mask).
+- [x] **OpenCV rooms split at openings** — rooms are regions enclosed by the wall mask, the
+      vectorised wall rectangles and a closer across every detected door/window, so doorways
+      no longer merge rooms and furniture/text no longer split them (falls back to the raw
+      drawing when the walls do not close).
 - [x] **PaddleOCR room labels** — `app/cv/labeling.py` + `POST /api/blueprints/{id}/labels`
       (and `?labels=on` on upload; off by default because OCR is ~40–110 s/image on CPU).
       Assignment: point-in-polygon with a 0.35 m rescue for text sitting on the wall line, one
@@ -153,13 +155,24 @@ python main.py                               # interactive loader (train / load 
 - [x] `Opening` schema type (kind, gap segment, width, owning wall, confidence)
       in `app/models.py`; `NormalizedFloorplan.openings`.
 - [x] **Doors/windows detected** — `app/cv/yolo_floorplan.py` takes the model's door/window
-      masks and snaps each to the pair of wall-skeleton endpoints that span the gap, so a
-      drawn swing arc doesn't drag the segment into the room. Openings carry `wall_index`
-      and `width_m`; `/confirm` now builds graph edges from doors instead of proximity.
+      masks and snaps each to the wall gap it covers (facing wall ends,
+      `app/parsers/openings.py`), so a drawn swing arc doesn't drag the segment into the
+      room; gaps the model missed are classified from the image. Openings carry `wall_index`
+      (parallel wall only) and `width_m`; `/confirm` builds graph edges from doors.
+- [x] **DXF doors vs windows** — block/layer names and bare swing arcs, placed in the wall gap
+      they occupy; double-line walls paired into centre lines with thickness; walls inside
+      blocks read; rooms split at every opening.
+- [x] **OpenCV doors vs windows** — straight wall runs with measured thickness
+      (`raster.vectorize_walls`); each gap between facing wall ends is a window when thin
+      lines span it (read from greyscale, so blurred JPEG hairlines survive), else a door.
+- [x] **Ground-truth scoring** — `tests/test_plan_quality.py` checks every door, window,
+      room and sill/lintel on one plan drawn as PNG and three DXF styles, plus the YOLO path
+      with a stand-in model.
 - [x] **Openings cut into the walls** — no CSG dependency: `app/mesh/builder.py` slices the
       wall height at each door/window edge, subtracts the openings active in that band from
-      the 2D plan (Shapely), and extrudes the band. Doors leave a full-height void to
-      `door_height_m`; windows keep a sill and a head. `include_openings`, `door_height_m`,
+      the 2D plan (Shapely), and extrudes the band. The wall is first filled back across
+      each opening (parsers leave a gap there), so doors keep a lintel and windows a sill
+      and a head; per-wall `thickness_m` is used when the parser measured it. `include_openings`, `door_height_m`,
       `window_sill_m`, `window_head_m` are mesh request fields.
 - [x] Optional ceiling (`include_ceiling`) and floor slabs from room polygons.
 
