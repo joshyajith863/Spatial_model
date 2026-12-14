@@ -46,6 +46,7 @@ def find_wall_gaps(
     min_gap: float,
     max_gap: float,
     merge_distance: float | None = None,
+    max_offset: float | None = None,
 ) -> list[Gap]:
     """Gaps between collinear wall ends that face each other.
 
@@ -53,6 +54,10 @@ def find_wall_gaps(
     when that choice is mutual, so a run `a | gap | b | gap | c` yields the two
     real gaps and not the long a-c one. Gaps found on parallel faces of the same
     wall (within `merge_distance`, default `max(min_gap, 0.5)`) are averaged.
+
+    `max_offset` caps how far sideways the two ends may sit from each other's
+    centre line. The angle tolerance alone lets a long gap drift a lot (10
+    degrees over 2 m is 0.35 m), which pairs ends of unrelated parallel walls.
     """
     ends, dirs, owner = [], [], []
     for index, (a, b) in enumerate(segments):
@@ -84,8 +89,13 @@ def find_wall_gaps(
             unit = delta / distance[..., None]
         towards = np.einsum("ij,inj->in", outward[lo:hi], unit)       # i points at j
         back = -np.einsum("nj,inj->in", outward, unit)                # j points at i
+        # Sideways offset of j from i's centre line.
+        lateral = np.abs(outward[lo:hi, None, 0] * delta[..., 1]
+                         - outward[lo:hi, None, 1] * delta[..., 0])
+        offset_ok = (lateral <= max_offset) if max_offset is not None else True
         valid = (
-            (distance >= min_gap) & (distance <= max_gap)
+            offset_ok
+            & (distance >= min_gap) & (distance <= max_gap)
             & (towards >= FACING_COS) & (back >= FACING_COS)
             & (owners[None, :] != owners[lo:hi, None])
         )

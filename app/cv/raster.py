@@ -246,13 +246,27 @@ def isolate_walls(ink: np.ndarray) -> tuple[np.ndarray, float]:
 
     half_threshold = _wall_half_threshold(ridge)
     low_threshold = _medium_stroke_threshold(ridge, half_threshold)
+    mode = _ridge_mode(ridge)
+    # Low-resolution scans: walls are only a pixel or two thicker than the
+    # line work (dimension lines, door arcs, stair treads), and the percentile
+    # rule lands on the line work itself. Then walls are what is clearly
+    # thicker than the commonest stroke, as long as that is a real share.
+    if half_threshold <= mode + 0.25 and np.mean(ridge >= mode + 0.75) >= 0.08:
+        low_threshold = max(low_threshold, mode - 0.25)
+        half_threshold = mode + 0.75
 
     # Hysteresis: strokes above the wall cutoff are walls; medium strokes count
     # too when they connect to one. Interior walls are often a third as thick as
     # exterior walls and fall under the cutoff, but they always join a wall;
-    # furniture and text are thinner than `low_threshold`.
+    # furniture and text are thinner than `low_threshold`. Medium strokes must
+    # also be long straight runs, so door swings, stair treads and fixtures
+    # that touch a wall stay out.
     sure = (dt >= half_threshold).astype(np.uint8)
     medium = (dt >= low_threshold).astype(np.uint8)
+    run = max(9, int(round(8 * half_threshold)))
+    straight = (cv2.morphologyEx(medium, cv2.MORPH_OPEN, np.ones((1, run), np.uint8))
+                | cv2.morphologyEx(medium, cv2.MORPH_OPEN, np.ones((run, 1), np.uint8)))
+    medium = (straight | sure).astype(np.uint8)
     n, labels = cv2.connectedComponents(medium, connectivity=8)
     keep = np.zeros(n, dtype=bool)
     keep[np.unique(labels[sure > 0])] = True
@@ -286,6 +300,15 @@ def _wall_half_threshold(ridge: np.ndarray) -> float:
     and drops entire interior walls), so this stays a fixed rule on purpose.
     """
     return float(max(1.5, 0.50 * np.percentile(ridge, 85)))
+
+
+def _ridge_mode(ridge: np.ndarray) -> float:
+    """Commonest half-thickness (0.5 px bins): the plan's line work."""
+    bins = np.arange(0.0, float(ridge.max()) + 1.0, 0.5)
+    if bins.size < 2:
+        return float(np.median(ridge))
+    hist, edges = np.histogram(ridge, bins=bins)
+    return float(edges[int(np.argmax(hist))] + 0.25)
 
 
 def _medium_stroke_threshold(ridge: np.ndarray, half_threshold: float) -> float:
@@ -475,7 +498,10 @@ def vectorize_walls(wall: np.ndarray, thickness_px: float | None = None) -> list
         local_t = ridge_thickness(component) or t
         for a, b in _walk_skeleton(_thin(component), min_len_px=max(12.0, 2 * t), eps_px=1.5):
             segments.append((a, b, local_t))
-    return segments
+    # Filled blobs (hatched chimneys, fixtures, solid symbols) come out as
+    # short bars far thicker than any wall run: not walls.
+    return [(a, b, th) for a, b, th in segments
+            if not (th > 2.0 * t and math.hypot(b[0] - a[0], b[1] - a[1]) < 3.0 * th)]
 
 
 def _runs(mask: np.ndarray, t: float, min_len: int, source: np.ndarray) -> list[WallSeg]:
@@ -581,37 +607,70 @@ MIN_OPENING_M = 0.45
 MAX_OPENING_M = 3.0
 
 
-def detect_openings(ink: np.ndarray, segments: list[WallSeg], ppm_canon: float):
+def detect_openings(ink: np.ndarray, segments: list[WallSeg], ppm_canon: float,
+                    wall: np.ndarray | None = None):
     """Gaps between facing wall ends -> [(kind, a, b, confidence, thickness_px)].
 
     Plans draw a window as thin parallel lines (glass/frame) spanning the gap,
     and a door as an empty gap with a thin leaf and swing arc *beside* it. So:
     at least two thin lines running the full gap = window, otherwise door.
+
+    A gap only counts when it looks like a hole in *one* wall: the two ends are
+    on the same centre line, the walls on either side have a similar
+    thickness, and the gap itself is not filled with wall (`wall` mask).
     """
     from app.parsers.openings import find_wall_gaps
 
     if not segments or ppm_canon <= 0:
         return []
     lines = [(a, b) for a, b, _ in segments]
+    typical = _length_weighted_median(segments) or 4.0
     gaps = find_wall_gaps(lines, MIN_OPENING_M * ppm_canon, MAX_OPENING_M * ppm_canon,
-                          merge_distance=0.0)
+                          merge_distance=0.0, max_offset=max(2.0, 0.6 * typical))
     found = []
     for gap in gaps:
-        thickness = _gap_thickness(gap, segments)
+        sides = _gap_sides(gap, segments)
+        if len(sides) == 2:
+            (t1, l1), (t2, l2) = sides
+            # A door/window sits in one wall: both jambs about equally thick.
+            if max(t1, t2) > 2.0 * max(1.0, min(t1, t2)) + 1.0:
+                continue
+            # Both jambs must be real wall, not a fixture stub.
+            if min(l1, l2) < max(3.0, 0.15 * ppm_canon):
+                continue
+            thickness = (t1 + t2) / 2.0
+        else:
+            thickness = typical
+        if wall is not None and _gap_blocked(wall, gap):
+            continue
         kind, confidence = _classify_gap(ink, gap, thickness)
         found.append((kind, gap.start, gap.end, confidence, thickness))
     return found
 
 
-def _gap_thickness(gap, segments: list[WallSeg]) -> float:
-    """Thickness of the walls whose ends bound the gap."""
-    best = []
-    for a, b, th in segments:
-        for end in (a, b):
-            for p in (gap.start, gap.end):
-                if math.hypot(end[0] - p[0], end[1] - p[1]) < 1.0:
-                    best.append(th)
-    return float(np.median(best)) if best else 6.0
+def _gap_sides(gap, segments: list[WallSeg]) -> list[tuple[float, float]]:
+    """(thickness, length) of the walls whose ends bound the gap."""
+    sides = []
+    for p in (gap.start, gap.end):
+        for a, b, th in segments:
+            if any(math.hypot(e[0] - p[0], e[1] - p[1]) < 1.0 for e in (a, b)):
+                sides.append((float(th), math.hypot(b[0] - a[0], b[1] - a[1])))
+                break
+    return sides
+
+
+def _gap_blocked(wall: np.ndarray, gap) -> bool:
+    """True when wall ink covers much of the gap's centre line (the 'gap' runs
+    along or through another wall, so it is not a hole in this one)."""
+    h, w = wall.shape
+    (ax, ay), (bx, by) = gap.start, gap.end
+    length = math.hypot(bx - ax, by - ay)
+    if length < 1:
+        return False
+    k = np.linspace(0.15, 0.85, max(8, int(length)))
+    xs = np.clip(np.round(ax + (bx - ax) * k).astype(int), 0, w - 1)
+    ys = np.clip(np.round(ay + (by - ay) * k).astype(int), 0, h - 1)
+    return float((wall[ys, xs] > 0).mean()) > 0.25
 
 
 def _classify_gap(ink: np.ndarray, gap, thickness: float) -> tuple[str, float]:
@@ -637,6 +696,152 @@ def _classify_gap(ink: np.ndarray, gap, thickness: float) -> tuple[str, float]:
     if line_count >= 2:
         return "window", 0.8
     return "door", 0.7
+
+
+DOOR_ARC_MIN_M = 0.55
+DOOR_ARC_MAX_M = 1.3
+
+
+def detect_door_arcs(ink: np.ndarray, wall: np.ndarray, ppm_canon: float):
+    """Doors drawn as a swing arc where the wall line runs on across the
+    doorway, so there is no gap to find.
+
+    Curved pieces of non-wall line work are fitted with a circle. A door swing
+    is a circle about a door wide, centred on a wall (the hinge), sweeping a
+    good part of a quarter turn. The doorway is the axis direction from the
+    hinge, towards the arc, along which the wall carries on past the arc's end
+    (the open leaf, the other candidate, stops at its tip).
+
+    Returns [(hinge, doorway_end, confidence, radius_px)].
+    """
+    if ppm_canon <= 0 or not wall.any():
+        return []
+    r_lo, r_hi = DOOR_ARC_MIN_M * ppm_canon, DOOR_ARC_MAX_M * ppm_canon
+    if r_hi < 8:
+        return []
+    wall_bin = (wall > 0).astype(np.uint8)
+    wall_near = cv2.dilate(wall_bin, np.ones((3, 3), np.uint8))
+    wall_strip = cv2.dilate(wall_bin, np.ones((7, 7), np.uint8))  # jambs need not line up exactly
+    line_work = ((ink > 0) & (wall_near == 0)).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(line_work, connectivity=8)
+    h, w = ink.shape
+    found = []
+    for label in range(1, n):
+        x, y, bw, bh, area = (int(v) for v in stats[label])
+        if max(bw, bh) < 0.25 * r_lo or max(bw, bh) > 1.6 * r_hi or area < 8:
+            continue
+        ys, xs = np.nonzero(labels[y:y + bh, x:x + bw] == label)
+        px, py = xs + x + 0.5, ys + y + 0.5
+        circle = _fit_circle_robust(px, py, r_lo, r_hi)
+        if circle is None:
+            continue
+        cx, cy, r = circle
+        # Only the arc's own pixels (the leaf may be attached to it).
+        inlier = np.abs(np.hypot(px - cx, py - cy) - r) <= max(1.5, 0.08 * r)
+        if inlier.mean() < 0.45 or inlier.sum() < 0.5 * r:
+            continue
+        px, py = px[inlier], py[inlier]
+        angles = np.arctan2(py - cy, px - cx)
+        mean_angle = math.atan2(np.mean(np.sin(angles)), np.mean(np.cos(angles)))
+        spread = np.degrees(np.abs(np.angle(np.exp(1j * (angles - mean_angle)))))
+        sweep = 2.0 * float(np.percentile(spread, 95))
+        if sweep < 30 or sweep > 120:
+            continue
+        # Really curved: a short straight stroke also fits a big circle.
+        coords = np.column_stack([px - px.mean(), py - py.mean()])
+        thinness = np.linalg.svd(coords, compute_uv=False)
+        if thinness[1] < 0.06 * r * math.sqrt(px.size):
+            continue
+        # The hinge sits on a wall.
+        hx, hy = int(round(cx)), int(round(cy))
+        y0, y1, x0, x1 = max(0, hy - 3), min(h, hy + 4), max(0, hx - 3), min(w, hx + 4)
+        if y0 >= y1 or x0 >= x1 or not wall_near[y0:y1, x0:x1].any():
+            continue
+        # Quadrant the swing occupies, then pick doorway vs leaf.
+        sx = 1.0 if math.cos(mean_angle) >= 0 else -1.0
+        sy = 1.0 if math.sin(mean_angle) >= 0 else -1.0
+        options = []
+        for ux, uy in ((sx, 0.0), (0.0, sy)):
+            end = (cx + ux * r, cy + uy * r)
+            # Past the doorway's far end the wall carries on (or the far jamb
+            # starts); past the open leaf's tip there is nothing. Behind the
+            # hinge the wall usually carries on too, but at a corner both
+            # directions have wall there, so it only breaks ties.
+            beyond = _wall_cover(wall_strip, (end[0] - ux * 0.05 * r, end[1] - uy * 0.05 * r),
+                                 (end[0] + ux * 0.6 * r, end[1] + uy * 0.6 * r), h, w)
+            behind = _wall_cover(wall_strip, (cx - ux * 0.35 * r, cy - uy * 0.35 * r),
+                                 (cx - ux * 0.9 * r, cy - uy * 0.9 * r), h, w)
+            options.append((beyond, behind, end))
+        options.sort(key=lambda o: (-o[0], -o[1]))
+        (beyond, behind, end), (beyond2, behind2, end2) = options
+        confidence = 0.7
+        if beyond - beyond2 < 0.2:
+            # No clear far jamb: fall back on the wall behind the hinge, and
+            # say the direction is a guess.
+            if behind2 > behind:
+                end = end2
+            confidence = 0.7 if abs(behind - behind2) >= 0.4 else 0.5
+        found.append(((cx, cy), end, confidence, float(r)))
+    return _dedupe_arcs(found)
+
+
+def _fit_circle(x: np.ndarray, y: np.ndarray, min_points: int = 6):
+    """Least-squares (Kasa) circle through points -> (cx, cy, r) or None."""
+    if x.size < min_points:
+        return None
+    A = np.column_stack([x, y, np.ones_like(x)])
+    rhs = x * x + y * y
+    try:
+        sol, *_ = np.linalg.lstsq(A, rhs, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    cx, cy = sol[0] / 2.0, sol[1] / 2.0
+    r2 = sol[2] + cx * cx + cy * cy
+    if r2 <= 0:
+        return None
+    return float(cx), float(cy), float(math.sqrt(r2))
+
+
+def _fit_circle_robust(x: np.ndarray, y: np.ndarray, r_lo: float, r_hi: float):
+    """RANSAC circle of radius r_lo..r_hi through most points, then refined on
+    its inliers. Tolerates a straight leaf joined to the arc."""
+    if x.size < 6:
+        return None
+    rng = np.random.default_rng(0)
+    best, best_count = None, 0
+    for _ in range(150):
+        i = rng.choice(x.size, 3, replace=False)
+        circle = _fit_circle(x[i], y[i], 3)
+        if circle is None or not (r_lo <= circle[2] <= r_hi):
+            continue
+        cx, cy, r = circle
+        count = int(np.sum(np.abs(np.hypot(x - cx, y - cy) - r) <= max(1.5, 0.08 * r)))
+        if count > best_count:
+            best, best_count = circle, count
+    if best is None:
+        return None
+    cx, cy, r = best
+    inlier = np.abs(np.hypot(x - cx, y - cy) - r) <= max(1.5, 0.08 * r)
+    refined = _fit_circle(x[inlier], y[inlier]) if inlier.sum() >= 6 else None
+    return refined if refined is not None and r_lo <= refined[2] <= r_hi else best
+
+
+def _dedupe_arcs(found):
+    """One door per hinge (an arc broken in two pieces fits twice)."""
+    out = []
+    for item in sorted(found, key=lambda f: -f[3]):
+        (hx, hy), _, _, r = item
+        if any(math.hypot(hx - o[0][0], hy - o[0][1]) < 0.3 * r for o in out):
+            continue
+        out.append(item)
+    return out
+
+
+def _wall_cover(mask: np.ndarray, a, b, h: int, w: int) -> float:
+    k = np.linspace(0.1, 0.9, 16)
+    xs = np.clip(np.round(a[0] + (b[0] - a[0]) * k).astype(int), 0, w - 1)
+    ys = np.clip(np.round(a[1] + (b[1] - a[1]) * k).astype(int), 0, h - 1)
+    return float((mask[ys, xs] > 0).mean())
 
 
 # ---------------------------------------------------------------------------
@@ -762,7 +967,7 @@ def parse_raster(
     # Window glazing is drawn in hairlines that binarisation (OTSU) often loses
     # on blurred/JPEG scans, so gaps are read from the greyscale image.
     line_ink = ink if deskew else _faint_ink(rgb, ink.shape)
-    for kind, a, b, confidence, th in detect_openings(line_ink, segments, ppm_canon):
+    for kind, a, b, confidence, th in detect_openings(line_ink, segments, ppm_canon, wall_mask):
         ax, ay = to_plan(*a)
         bx, by = to_plan(*b)
         openings.append(Opening(
@@ -772,6 +977,28 @@ def parse_raster(
             confidence=confidence,
         ))
         closers.append((a, b, th))
+
+    # Doors drawn only as a swing arc (the wall line runs across the doorway).
+    typical_px = _length_weighted_median(segments) or thickness_canon
+    arc_doors = 0
+    for a, b, confidence, _r in detect_door_arcs(ink, wall_mask, ppm_canon):
+        mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        width = math.hypot(b[0] - a[0], b[1] - a[1])
+        if any(math.hypot(mid[0] - (c[0][0] + c[1][0]) / 2.0, mid[1] - (c[0][1] + c[1][1]) / 2.0)
+               < 0.6 * width for c in closers):
+            continue  # already found as a wall gap
+        ax, ay = to_plan(*a)
+        bx, by = to_plan(*b)
+        openings.append(Opening(
+            kind="door", start=Point(x=ax, y=ay), end=Point(x=bx, y=by),
+            width_m=round(math.hypot(bx - ax, by - ay), 3),
+            wall_index=nearest_wall_index(walls, (ax, ay), (bx, by), 0.5),
+            confidence=confidence,
+        ))
+        closers.append((a, b, typical_px))
+        arc_doors += 1
+    if arc_doors:
+        warnings.append(f"{arc_doors} doors found from their swing arcs only (no gap in the wall line).")
 
     # --- rooms ----------------------------------------------------------------
     rooms: list[Room] = []

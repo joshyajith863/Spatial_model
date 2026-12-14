@@ -291,3 +291,30 @@ def test_mesh_rejects_nonsense_options():
                 dict(window_sill_m=2.5, window_head_m=1.0)):
         with pytest.raises(ValueError):
             build_glb(sample_floorplan(), MeshOptions(**bad))
+
+
+def test_raster_door_from_swing_arc_when_wall_line_runs_across(tmp_path):
+    """Some plans draw the wall line straight through the doorway (threshold
+    line) and mark the door only by its swing: arc + open leaf."""
+    import cv2
+    import numpy as np
+    from app.cv import raster
+
+    ppm = 40.0
+    img = np.full((400, 600), 255, np.uint8)
+    cv2.rectangle(img, (40, 40), (560, 360), 0, 8)           # exterior walls
+    cv2.line(img, (300, 40), (300, 360), 0, 5)              # partition, no gap at the door
+    hinge, radius = (300, 200), 36                          # 0.9 m door
+    cv2.line(img, hinge, (hinge[0] + radius, hinge[1]), 0, 2)                 # open leaf
+    cv2.ellipse(img, hinge, (radius, radius), 0, 0, 90, 0, 2)               # swing
+    path = tmp_path / "arc.png"
+    cv2.imwrite(str(path), img)
+
+    fp = raster.parse_raster(path, pixels_per_meter=ppm)
+    doors = [o for o in fp.openings if o.kind == "door"]
+    assert len(doors) == 1, fp.openings
+    door = doors[0]
+    assert abs(door.width_m - 0.9) < 0.15
+    # Doorway runs along the partition (vertical), not along the leaf.
+    assert abs(door.start.x - door.end.x) < 0.1
+    assert abs(door.start.x - 300 / ppm) < 0.15

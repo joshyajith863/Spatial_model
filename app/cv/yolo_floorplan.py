@@ -389,7 +389,7 @@ def parse_raster_yolo(
 
     # --- openings ---------------------------------------------------------
     openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments)
-    missed = _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm)
+    missed = _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm, wall_mask)
     openings += missed
 
     # Attach each opening to the nearest wall (Phase 4 cuts there in 3D).
@@ -449,10 +449,11 @@ def parse_raster_yolo(
     )
 
 
-def _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm) -> list[Opening]:
+def _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm,
+                           wall_mask=None) -> list[Opening]:
     """Wall gaps with no YOLO door/window in them, classified like the OpenCV path."""
     h, w = rgb.shape[:2]
-    candidates = raster.detect_openings(raster._faint_ink(rgb, (h, w)), wall_segs, ppm)
+    candidates = raster.detect_openings(raster._faint_ink(rgb, (h, w)), wall_segs, ppm, wall_mask)
     added: list[Opening] = []
     for kind, a, b, _confidence, _th in candidates:
         (ax, ay), (bx, by) = to_plan(*a), to_plan(*b)
