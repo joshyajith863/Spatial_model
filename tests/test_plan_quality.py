@@ -456,3 +456,33 @@ def test_outside_structure_left_alone_without_rooms():
     fp.rooms = fp.rooms[:1]
     assert drop_outside_structure(fp) == (0, 0, 0)
     assert len(fp.walls) == 5 and len(fp.openings) == 3
+
+
+def test_brick_chimney_is_not_a_stair(tmp_path):
+    """Hatched brickwork: courses ~0.2 m apart (like treads) but crossed by
+    staggered joints. A stair with a walking line down the middle still counts."""
+    import cv2
+    import numpy as np
+    from app.cv import raster
+
+    img = np.full((500, 800), 255, np.uint8)
+    cv2.rectangle(img, (20, 20), (780, 480), 0, 10)
+    x0, y0, w, course = 300, 150, 40, 10             # 0.8 m block, 0.2 m courses
+    for i in range(7):
+        y = y0 + i * course
+        cv2.line(img, (x0, y), (x0 + w, y), 0, 2)
+        if i < 6:                                     # staggered head joints
+            for jx in ((x0 + 10, x0 + 30) if i % 2 else (x0 + 20,)):
+                cv2.line(img, (jx, y), (jx, y + course), 0, 2)
+    cv2.rectangle(img, (x0, y0), (x0 + w, y0 + 6 * course), 0, 2)
+    for i in range(8):                                # stair with a walking line
+        cv2.line(img, (500, 150 + i * 14), (550, 150 + i * 14), 0, 2)
+    cv2.line(img, (500, 150), (500, 248), 0, 2)
+    cv2.line(img, (550, 150), (550, 248), 0, 2)
+    cv2.line(img, (525, 150), (525, 248), 0, 1)
+    path = tmp_path / "chimney.png"
+    cv2.imwrite(str(path), img)
+
+    fp = raster.parse_raster(path, pixels_per_meter=50.0)
+    assert len(fp.stairs) == 1, fp.stairs
+    assert min(p.x for p in fp.stairs[0].polygon) > 9.5  # the real stair, x = 10-11 m

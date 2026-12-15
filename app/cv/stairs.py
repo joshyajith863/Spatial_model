@@ -7,6 +7,7 @@ four of them. That rules out what merely looks similar:
     terrace paving / canopy slats   lines far wider than any stair
     floor tiling                     tread lines crossed by an equally spaced
                                      perpendicular grid
+    brickwork (chimney, fireplace)   courses crossed by staggered joints
     dimension / hatch lines          not a stack of equal, evenly spaced lines
 
 detect_stairs() works in canonical pixels on the binarised ink, like the rest
@@ -109,7 +110,7 @@ def _boxes(lines: np.ndarray, ppm: float, horizontal: bool) -> list[StairBox]:
         x0 = float(np.median([treads[k][1] for k in chain]))
         x1 = float(np.median([treads[k][2] for k in chain]))
         y0, y1 = float(ys[0]), float(ys[-1])
-        if _is_grid(lines, x0, y0, x1, y1, depth):
+        if _is_grid(lines, x0, y0, x1, y1, depth) or _is_masonry(lines, ys, x0, x1):
             continue
         for k in chain:
             used[k] = True
@@ -140,6 +141,31 @@ def _is_grid(lines: np.ndarray, x0: float, y0: float, x1: float, y1: float,
     if starts.size == 2:  # could be a walking line next to a side wall
         return 0.75 * depth <= spacing <= 1.33 * depth
     return 0.6 * depth <= spacing <= 1.6 * depth
+
+
+def _is_masonry(lines: np.ndarray, ys: np.ndarray, x0: float, x1: float) -> bool:
+    """Brickwork (chimneys, fireplaces): every course is crossed by short
+    joints, staggered from course to course. Between stair treads there is
+    nothing, or one walking line at the same place in every gap."""
+    margin = max(2, int(round(0.12 * (x1 - x0))))
+    xa, xb = int(round(x0)) + margin, int(round(x1)) - margin
+    if xb - xa < 4:
+        return False
+    joint_sets = []
+    for top, bottom in zip(ys[:-1], ys[1:]):
+        # The band between two treads, clear of the tread lines themselves.
+        ya, yb = int(round(top)) + 2, int(round(bottom)) - 2
+        if yb - ya < 2:
+            continue
+        band = lines[ya:yb + 1, xa:xb]
+        joint_sets.append(set(np.flatnonzero(band.mean(axis=0) >= 0.6).tolist()))
+    gaps = len(ys) - 1
+    with_joint = [j for j in joint_sets if j]
+    if len(with_joint) < max(2, int(np.ceil(0.6 * gaps))):
+        return False
+    # A walking line is the same column in every gap; brick joints move.
+    common = set.intersection(*with_joint)
+    return any(len(j - common) > 0 for j in with_joint)
 
 
 def _drop_overlaps(boxes: list[StairBox]) -> list[StairBox]:
