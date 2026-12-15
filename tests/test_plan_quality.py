@@ -356,3 +356,103 @@ def test_yolo_door_swing_mask_is_placed_on_the_wall_not_through_the_swing():
     (ax, ay), (bx, by) = _project_onto_wall(poly, wall, ppm)
     assert ay == by == 100.0
     assert abs(min(ax, bx) - 150) < 1 and abs(max(ax, bx) - 186) < 1
+
+
+def _stair_sheet(path):
+    """10 x 6 m room at 50 px/m: a 1.0 m stair (9 treads, 0.28 m), a tiled
+    1.5 m square (0.3 m grid) and 4 m wide terrace slats (0.3 m apart)."""
+    import cv2
+    import numpy as np
+
+    img = np.full((500, 800), 255, np.uint8)
+    cv2.rectangle(img, (20, 20), (780, 480), 0, 10)
+    for i in range(9):                                        # stair treads
+        cv2.line(img, (100, 100 + i * 14), (150, 100 + i * 14), 0, 2)
+    cv2.line(img, (100, 100), (100, 212), 0, 2)               # stair sides
+    cv2.line(img, (150, 100), (150, 212), 0, 2)
+    for i in range(6):                                        # floor tiles
+        cv2.line(img, (300, 100 + i * 15), (375, 100 + i * 15), 0, 1)
+        cv2.line(img, (300 + i * 15, 100), (300 + i * 15, 175), 0, 1)
+    for i in range(8):                                        # terrace slats
+        cv2.line(img, (450, 300 + i * 15), (650, 300 + i * 15), 0, 2)
+    cv2.imwrite(str(path), img)
+
+
+def test_stairs_found_but_not_tiles_or_terrace_slats(tmp_path):
+    from app.cv import raster
+
+    path = tmp_path / "stairs.png"
+    _stair_sheet(path)
+    fp = raster.parse_raster(path, pixels_per_meter=50.0)
+    assert len(fp.stairs) == 1, fp.stairs
+    stair = fp.stairs[0]
+    assert stair.treads == 9
+    assert abs(stair.tread_depth_m - 0.28) < 0.03
+    assert abs(stair.width_m - 1.0) < 0.1
+    xs = [p.x for p in stair.polygon]
+    assert abs(min(xs) - 2.0) < 0.1 and abs(max(xs) - 3.0) < 0.1
+    assert stair.room_id is not None  # it stands in the room
+
+
+def test_calibration_rescales_stairs(tmp_path):
+    from app.cv import raster
+    from app.cv.scale import rescale_floorplan
+
+    path = tmp_path / "stairs.png"
+    _stair_sheet(path)
+    fp = raster.parse_raster(path, pixels_per_meter=50.0)
+    half = rescale_floorplan(fp, 100.0)  # twice the px per metre = half the size
+    assert abs(half.stairs[0].width_m - fp.stairs[0].width_m / 2) < 0.01
+    assert abs(half.stairs[0].tread_depth_m - fp.stairs[0].tread_depth_m / 2) < 0.01
+
+
+def _two_room_house_with_terrace():
+    from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
+
+    P = lambda x, y: Point(x=x, y=y)  # noqa: E731
+    W = lambda a, b, t=0.2: Wall(start=P(*a), end=P(*b), thickness_m=t)  # noqa: E731
+    walls = [
+        W((0, 0), (8, 0)), W((8, 0), (8, 5)), W((8, 5), (0, 5)), W((0, 5), (0, 0)),
+        # Partition at x=4 that carries on 3 m south across the terrace.
+        W((4, 5), (4, -3)),
+    ]
+    rooms = [
+        Room(id="a", polygon=[P(0.1, 0.1), P(3.9, 0.1), P(3.9, 4.9), P(0.1, 4.9)], area_m2=18.2),
+        Room(id="b", polygon=[P(4.1, 0.1), P(7.9, 0.1), P(7.9, 4.9), P(4.1, 4.9)], area_m2=18.2),
+    ]
+    openings = [
+        Opening(kind="door", start=P(1, 0), end=P(1.9, 0), width_m=0.9, wall_index=0),
+        Opening(kind="door", start=P(6, -2), end=P(6.9, -2), width_m=0.9),  # on the terrace
+        Opening(kind="window", start=P(8, 2), end=P(8, 3.2), width_m=1.2, wall_index=1),
+    ]
+    return NormalizedFloorplan(source_format="raster", bounds=(0, -3, 8, 5),
+                               walls=walls, rooms=rooms, openings=openings)
+
+
+def test_outside_structure_is_trimmed_and_terrace_doors_dropped():
+    from app.parsers.outside import drop_outside_structure
+
+    fp = _two_room_house_with_terrace()
+    dropped, trimmed, openings_out = drop_outside_structure(fp)
+    assert (dropped, trimmed, openings_out) == (0, 1, 1)
+    # The partition keeps its part inside the house only.
+    partition = [w for w in fp.walls if abs(w.start.x - 4) < 1e-6 and abs(w.end.x - 4) < 1e-6]
+    assert len(partition) == 1
+    ys = sorted((partition[0].start.y, partition[0].end.y))
+    assert ys[1] == 5 and -0.6 < ys[0] < 0.6
+    # Outer walls keep their corners.
+    assert any((w.start.x, w.start.y, w.end.x, w.end.y) == (0, 0, 8, 0) for w in fp.walls)
+    # The two real openings stay and still point at their walls.
+    assert [o.kind for o in fp.openings] == ["door", "window"]
+    for o in fp.openings:
+        w = fp.walls[o.wall_index]
+        assert {w.start.x, w.end.x} in ({0, 8}, {8})
+
+
+def test_outside_structure_left_alone_without_rooms():
+    from app.parsers.outside import drop_outside_structure
+
+    fp = _two_room_house_with_terrace()
+    fp.rooms = fp.rooms[:1]
+    assert drop_outside_structure(fp) == (0, 0, 0)
+    assert len(fp.walls) == 5 and len(fp.openings) == 3

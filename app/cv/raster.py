@@ -1037,6 +1037,25 @@ def parse_raster(
         if not rooms:
             warnings.append("No enclosed room regions found (open plan or doorways everywhere).")
 
+    # Terrace edges, canopy beams, site lines: walls facing no room, and
+    # openings away from every room, are not part of the building.
+    from app.models import NormalizedFloorplan as _FP
+    from app.parsers.outside import drop_outside_structure
+    _probe = _FP(source_format="raster", bounds=(0, 0, 0, 0), walls=walls, rooms=rooms,
+                 openings=openings)
+    _walls_out, _walls_cut, _openings_out = drop_outside_structure(_probe)
+    walls, openings = _probe.walls, _probe.openings
+    if _walls_out or _walls_cut or _openings_out:
+        warnings.append(
+            f"Outside the rooms (terrace, canopy or site lines): dropped {_walls_out} walls, "
+            f"trimmed {_walls_cut} and dropped {_openings_out} doors/windows."
+        )
+
+    from app.cv.stairs import detect_stairs, stairs_to_plan
+    stairs = stairs_to_plan(detect_stairs(ink, ppm_canon), to_plan, ppm_canon, rooms)
+    if stairs:
+        warnings.append(f"{len(stairs)} stair(s) found from their treads.")
+
     xs = [p.x for w_ in walls for p in (w_.start, w_.end)]
     ys = [p.y for w_ in walls for p in (w_.start, w_.end)]
     for room in rooms:
@@ -1058,6 +1077,7 @@ def parse_raster(
         walls=walls,
         rooms=rooms,
         openings=openings,
+        stairs=stairs,
         pixels_per_meter=ppm,
         warnings=warnings,
     )

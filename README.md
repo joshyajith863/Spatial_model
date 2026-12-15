@@ -180,6 +180,15 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   `*window` → window; `floor`/`room`), so e.g. a FloorPlanCAD model's `single_door`,
   `double_door`, `bay_window` are read correctly and its furniture classes ignored. With
   `engine=auto`, a YOLO result with no rooms falls back to OpenCV (a warning says so).
+- **Stairs (raster only).** Found as at least 4 equal, evenly spaced treads (0.55-1.8 m wide,
+  0.15-0.45 m deep), not crossed by a tile grid; wider slats (terraces, canopies) and tiling
+  are ignored. 3-tread flights are not reported (a box with a centre line looks the same),
+  so on coarse scans short flights are missed. Stairs are drawn in the 2D view only; the 3D
+  model and route queries do not use them yet.
+- **Outside structure is removed.** On raster plans, walls are trimmed to the stretches that
+  face a room, and doors/windows more than ~0.6 m from every room are dropped (terrace edges,
+  canopy beams, site lines). Needs at least 2 rooms; with fewer, nothing is touched. A room
+  the parser missed can lose an exterior wall this way.
 - **Opening detection is rule-based outside YOLO.** DXF reads door/window names and arcs;
   the OpenCV engine classifies wall gaps by the lines drawn across them. A window drawn as a
   filled/hatched block inside an unbroken wall is not seen by OpenCV, sliding doors drawn as

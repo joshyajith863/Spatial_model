@@ -515,6 +515,20 @@ def parse_raster_yolo(
         else:
             opening.wall_index = best
 
+    # Terrace edges, canopy beams, site lines: walls facing no room, and
+    # openings away from every room, are not part of the building.
+    from app.models import NormalizedFloorplan as _FP
+    from app.parsers.outside import drop_outside_structure
+    _probe = _FP(source_format="raster", bounds=(0, 0, 0, 0), walls=walls, rooms=rooms,
+                 openings=openings)
+    _walls_out, _walls_cut, _openings_out = drop_outside_structure(_probe)
+    walls, openings = _probe.walls, _probe.openings
+    if _walls_out or _walls_cut or _openings_out:
+        warnings.append(
+            f"Outside the rooms (terrace, canopy or site lines): dropped {_walls_out} walls, "
+            f"trimmed {_walls_cut} and dropped {_openings_out} doors/windows."
+        )
+
     # --- warnings / bounds ------------------------------------------------
     doors = sum(1 for o in openings if o.kind == "door")
     windows = len(openings) - doors
@@ -538,6 +552,16 @@ def parse_raster_yolo(
             "(thin lines across = window, else door; confidence <= 0.5)."
         )
 
+    # Stairs are line work the model has no class for: read them from the image.
+    from app.cv.stairs import detect_stairs, stairs_to_plan
+    ink, (_h0, _w0, factor) = raster.preprocess(rgb)
+    stairs = stairs_to_plan(
+        detect_stairs(ink, ppm * factor),
+        lambda x, y: to_plan(x / factor, y / factor), ppm * factor, rooms,
+    )
+    if stairs:
+        warnings.append(f"{len(stairs)} stair(s) found from their treads.")
+
     xs = [p.x for wall in walls for p in (wall.start, wall.end)]
     ys = [p.y for wall in walls for p in (wall.start, wall.end)]
     for room in rooms:
@@ -556,6 +580,7 @@ def parse_raster_yolo(
         walls=walls,
         rooms=rooms,
         openings=openings,
+        stairs=stairs,
         pixels_per_meter=ppm,
         warnings=warnings,
     )

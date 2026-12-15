@@ -1,10 +1,28 @@
 import { useMemo, useState } from "react";
 
 // Top-down drawing of a NormalizedFloorplan (metres, y-up) as SVG.
-// Walls use their measured thickness, doors are green, windows blue, and the
-// rooms on the last query's route are highlighted.
+// Walls use their measured thickness, doors are green, windows blue, stairs
+// are drawn with their treads, and the rooms on the last query's route are
+// highlighted.
 
 const DEFAULT_WALL_M = 0.15;
+
+// Tread lines of a stair footprint: parallel to the side as long as the stair
+// is wide, evenly spaced along the other side.
+function treadLines(stair) {
+  const [a, b, c, d] = stair.polygon;
+  const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
+  const acrossAB = Math.abs(len(a, b) - stair.width_m) <= Math.abs(len(a, d) - stair.width_m);
+  const [s0, s1, e0, e1] = acrossAB ? [a, b, d, c] : [a, d, b, c];
+  const n = Math.max(1, stair.treads - 1);
+  return Array.from({ length: stair.treads }, (_, i) => {
+    const t = i / n;
+    return [
+      { x: s0.x + (e0.x - s0.x) * t, y: s0.y + (e0.y - s0.y) * t },
+      { x: s1.x + (e1.x - s1.x) * t, y: s1.y + (e1.y - s1.y) * t },
+    ];
+  });
+}
 
 export default function PlanView({ floorplan, highlight = [] }) {
   const [hover, setHover] = useState(null);
@@ -53,6 +71,15 @@ export default function PlanView({ floorplan, highlight = [] }) {
               onMouseLeave={() => setHover(null)}
             />
           ))}
+          {(floorplan.stairs || []).map((st, i) => (
+            <g key={`stair-${i}`} className="stair">
+              <title>{`stair · ${st.treads} treads · ${st.tread_depth_m.toFixed(2)} m deep · ${st.width_m.toFixed(2)} m wide`}</title>
+              <polygon points={st.polygon.map((p) => `${p.x},${p.y}`).join(" ")} className="stair-outline" />
+              {treadLines(st).map(([p, q], j) => (
+                <line key={j} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className="stair-tread" />
+              ))}
+            </g>
+          ))}
           {floorplan.walls.map((w, i) => (
             <line
               key={i}
@@ -91,6 +118,9 @@ export default function PlanView({ floorplan, highlight = [] }) {
         <span><i className="swatch swatch--wall" /> wall</span>
         <span><i className="swatch swatch--door" /> door</span>
         <span><i className="swatch swatch--window" /> window</span>
+        {(floorplan.stairs || []).length > 0 && (
+          <span><i className="swatch swatch--stair" /> stair ({floorplan.stairs.length})</span>
+        )}
         <span><i className="swatch swatch--unsure" /> unsure (low confidence)</span>
         {highlight.length > 0 && <span><i className="swatch swatch--route" /> route</span>}
       </div>

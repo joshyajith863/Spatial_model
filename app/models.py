@@ -45,13 +45,28 @@ class Opening(BaseModel):
     confidence: float = 1.0
 
 
+class Stair(BaseModel):
+    """A flight of stairs (raster plans): its footprint and tread layout.
+
+    `polygon` is the footprint rectangle (metres, y-up); treads run across it.
+    """
+
+    polygon: list[Point]
+    treads: int
+    tread_depth_m: float
+    width_m: float
+    room_id: str | None = None  # room the stair stands in, when one contains it
+    confidence: float = 0.7
+
+
 class NormalizedFloorplan(BaseModel):
     source_format: str
     units: str = "m"  # all coordinates normalised to metres
     bounds: tuple[float, float, float, float]  # minx, miny, maxx, maxy
     walls: list[Wall]
     rooms: list[Room]
-    openings: list[Opening] = []  # doors/windows; empty for DXF and OpenCV raster
+    openings: list[Opening] = []  # doors/windows
+    stairs: list[Stair] = []      # raster plans: runs of evenly spaced treads
     # Raster only: the px/m the image was measured at. Lets the API rescale the
     # whole plan when the user calibrates it (no re-parse, no model run).
     pixels_per_meter: float | None = None

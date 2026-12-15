@@ -61,6 +61,7 @@ The single intermediate representation every parser converges to.
 | `walls` | `Wall[]` | |
 | `rooms` | `Room[]` | may be empty (rooms not yet inferred — see Phase 3) |
 | `openings` | `Opening[]` | doors/windows from every parser (DXF names/arcs, OpenCV wall gaps, YOLO masks) |
+| `stairs` | `Stair[]` | raster plans: `polygon` (footprint, m), `treads`, `tread_depth_m`, `width_m`, `room_id`, `confidence` |
 | `pixels_per_meter` | float \| null | raster only: the px/m the image was measured at (drives `/calibrate`); null for DXF/sample |
 | `exits` | `string[]` | room ids the user marked as building exits (via `PATCH`); egress prefers them over the leaf-room guess |
 | `warnings` | `string[]` | parser caveats |

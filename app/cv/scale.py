@@ -103,6 +103,15 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         for opening in floorplan.openings
     ]
 
+    stairs = [
+        stair.model_copy(update={
+            "polygon": [point(p) for p in stair.polygon],
+            "tread_depth_m": round(stair.tread_depth_m * factor, 3),
+            "width_m": round(stair.width_m * factor, 3),
+        })
+        for stair in floorplan.stairs
+    ]
+
     # Drop the old "uncalibrated" caveat; it is no longer true.
     warnings = [
         w for w in floorplan.warnings
@@ -120,6 +129,7 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         walls=walls,
         rooms=rooms,
         openings=openings,
+        stairs=stairs,
         pixels_per_meter=float(pixels_per_meter),
         exits=list(floorplan.exits),
         warnings=warnings,
