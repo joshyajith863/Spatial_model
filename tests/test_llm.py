@@ -411,3 +411,19 @@ def test_a_persons_name_moves_an_assumed_duplicate_aside_and_drops_stale_suggest
     assert rooms["room_2"]["label"] == "Bedroom 2"
     body = _correct(bp_id, "room 3 is the wc")
     assert "room_3" not in [a["target"] for a in body["floorplan"]["assumptions"]]
+
+
+def test_a_stair_filling_a_small_room_is_suspected_to_be_sauna_benches(no_llm):
+    from app.llm.review import rule_assumptions
+
+    fp = _plan()
+    fp.rooms.append(Room(id="room_4", polygon=rect(0.5, 0.5, 2.5, 2.5), area_m2=4.0))
+    fp.stairs = [Stair(polygon=rect(0.6, 0.6, 2.4, 1.8), treads=6, tread_depth_m=0.2,
+                       width_m=1.8, room_id="room_4")]
+    found = {(a.target, a.claim) for a in rule_assumptions(fp)}
+    assert ("stair 0", "not a stair (sauna benches?)") in found
+    assert ("room_4", "Sauna") in found
+
+    from app.llm.corrections import rule_ops
+    ops, notes = rule_ops("stair 0 is the sauna benches", fp)
+    assert [op.op for op in ops] == ["delete_stair"] and not notes

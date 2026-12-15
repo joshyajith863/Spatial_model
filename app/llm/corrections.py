@@ -107,9 +107,13 @@ def _valid_ops(raw, fp: NormalizedFloorplan) -> tuple[list, list[str]]:
 
 # --- rules -------------------------------------------------------------------
 
-_NOT_STAIR = (r"(?:not\s+an?\s+stairs?|no\s+stairs?|an?\s+(?:chimney|fireplace|stove|hearth|"
-              r"oven|shel(?:f|ves)|bookcase|grill|radiator|bench|bed|table|rack|wardrobe|"
-              r"heater|tiles?)|wrong|fake|false|nothing)")
+_NOT_STAIR_THINGS = (r"chimney|fireplace|stove|hearth|oven|shel(?:f|ves)|bookcase|grill|"
+                     r"radiator|bench(?:es)?|bed|table|rack|wardrobe|heater|tiles?|sauna|"
+                     r"lauteet|platform|slats?|decking|deck|cabinet|cupboard|counter|"
+                     r"railing|fence|hatching|kiuas|furniture")
+# "a chimney", "the sauna benches", "an old tiled stove", "lauteet", "wrong"
+_NOT_STAIR = (r"(?:not\s+an?\s+stairs?|no\s+stairs?|(?:(?:an?|the|some|just)\s+)?(?:[a-z-]+\s+){0,2}"
+              r"(?:" + _NOT_STAIR_THINGS + r")|wrong|fake|false|nothing)")
 _IS = r"(?:is|are|'s|should\s+be|=)\s+(?:actually\s+|really\s+|just\s+)?"
 
 

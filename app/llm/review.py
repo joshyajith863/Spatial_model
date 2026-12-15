@@ -35,7 +35,8 @@ and any labels already known (label_from says where they came from; "human" labe
    a tiny room with one door and no window is a closet or storage, the largest room with several windows is usually the living room.
    Confidence 0..1: below 0.5 when it is a guess.
 2) List detections that look wrong, with a fix: a "stair" inside a bathroom or sauna is probably a bench or stove
-   (fix "delete"), an opening between two rooms marked window is probably a door (fix "door"), a door on an outside wall
+   (fix "delete"); a "stair" filling much of a small room (under about 6 m², stair_share_of_room high) is usually
+   sauna benches, and that room is then the Sauna, typically next to a bathroom/washroom (fix "delete"); an opening between two rooms marked window is probably a door (fix "door"), a door on an outside wall
    with no room behind it may be a window (fix "window"), a sliver room under 1 m² is probably a wall gap (fix "delete").
 Answer JSON only:
 {"rooms":[{"id":"room_0","type":"Kitchen","confidence":0.7,"reason":"short"}],
@@ -190,7 +191,20 @@ def rule_assumptions(fp: NormalizedFloorplan) -> list[Assumption]:
 
     wet_labels = {"Bathroom", "WC", "Sauna"}
     labels = {room.id: label_type(room.label) for room in fp.rooms}
+    rooms_by_id = {room.id: room for room in fp.rooms}
     for index, stair in enumerate(fp.stairs):
+        room = rooms_by_id.get(stair.room_id)
+        share = _stair_share(stair, room)
+        if (not stair.verified and room is not None and labels.get(room.id) not in wet_labels
+                and room.area_m2 <= SAUNA_MAX_M2 and share >= 0.3):
+            out.append(Assumption(
+                target=f"stair {index}", claim="not a stair (sauna benches?)",
+                reason=f"it fills {share:.0%} of a {room.area_m2:.1f} m² room; "
+                       "evenly spaced slats in a small room are usually sauna benches",
+                confidence=0.45, source="rules", op={"op": "delete_stair", "stair": index}))
+            if not room.label:
+                suggest(room, "Sauna", 0.4, "a small room filled with bench slats")
+            continue
         if not stair.verified and labels.get(stair.room_id) in wet_labels:
             out.append(Assumption(
                 target=f"stair {index}", claim="not a stair",
@@ -212,6 +226,18 @@ def rule_assumptions(fp: NormalizedFloorplan) -> list[Assumption]:
                 reason=f"{room.area_m2:.1f} m²; check the label or the scale",
                 confidence=0.4, source="rules", op=None))
     return out
+
+
+SAUNA_MAX_M2 = 6.0
+
+
+def _stair_share(stair, room) -> float:
+    """How much of its room a stair's footprint covers (0 when unknown)."""
+    if room is None or room.area_m2 <= 0 or len(stair.polygon) < 3:
+        return 0.0
+    from shapely.geometry import Polygon
+
+    return min(1.0, Polygon([(p.x, p.y) for p in stair.polygon]).area / room.area_m2)
 
 
 def assumption_ops(assumptions, indexes: list[int]) -> list:

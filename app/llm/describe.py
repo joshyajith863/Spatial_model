@@ -60,8 +60,12 @@ def describe_plan(fp: NormalizedFloorplan) -> dict:
             entry["exit"] = True
         rooms.append(entry)
 
+    from app.llm.review import _stair_share
+
+    by_id = {room.id: room for room in fp.rooms}
     stairs = [
         {"stair": i, "in_room": s.room_id, "treads": s.treads,
+         "stair_share_of_room": round(_stair_share(s, by_id.get(s.room_id)), 2),
          "tread_depth_m": round(s.tread_depth_m, 2), "width_m": round(s.width_m, 2),
          "confirmed_by_person": s.verified}
         for i, s in enumerate(fp.stairs)
