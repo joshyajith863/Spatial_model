@@ -54,6 +54,12 @@ def interpret(text: str, fp: NormalizedFloorplan) -> Interpretation:
     if not text:
         raise EditError("Say what is wrong, e.g. 'room 3 is the sauna'.")
 
+    # Rules first: instant, and exact for the usual phrasings. The LLM (slow
+    # on a CPU) only reads what the rules could not fully understand.
+    rules, rule_notes = rule_ops(text, fp)
+    if rules and not rule_notes:
+        return Interpretation(ops=rules, by="rules", notes=[])
+
     llm_note = None
     if llm.enabled():
         prompt = json.dumps({"plan": describe_plan(fp), "correction": text}, ensure_ascii=False)
@@ -67,7 +73,7 @@ def interpret(text: str, fp: NormalizedFloorplan) -> Interpretation:
         else:
             llm_note = "The LLM was not reachable, so plain rules read this."
 
-    ops, notes = rule_ops(text, fp)
+    ops, notes = rules, rule_notes
     if not ops:
         hint = ("Try: 'room 3 is the sauna', 'merge room 1 and room 3 into a bathroom', "
                 "'stair 0 is a chimney', 'opening 4 is a door', 'delete room 7', "
@@ -227,6 +233,12 @@ def _clause_ops(clause: str, fp: NormalizedFloorplan):
     if m:
         target, label = m.group(1).strip(), m.group(2).strip()
         label = re.sub(r"^(?:called|named)\s+", "", label, flags=re.I)
+        # "room 3 is next to the kitchen" describes, it does not name.
+        if len(label.split()) > 4 or re.match(
+                r"^(?:not|next|near|beside|behind|between|in|on|at|with|has|have|"
+                r"bigger|smaller|larger|too|connected|open|closed|missing|wrong)\b",
+                label, flags=re.I):
+            return None
         if re.match(r"^(?:the\s+)?(?:stairs?|door|window|opening)\b", target, flags=re.I):
             return None
         label = re.sub(r"^(?:an?|the)\s+", "", label, flags=re.I)

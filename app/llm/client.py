@@ -11,14 +11,25 @@ Configuration (read on every call, so it can change without a restart):
     USE_LLM=1                     turn it on (off by default)
     OLLAMA_URL=http://host:11434  server; a full /api/generate URL also works
     OLLAMA_HOST=host:11434        Ollama's own variable, used if OLLAMA_URL is unset
-    OLLAMA_MODEL=llama3.2         any model you have pulled
-    OLLAMA_TIMEOUT=60             seconds per request
+    OLLAMA_MODEL=qwen3:4b         any model you have pulled; unset = pick one
+                                  that is pulled (llama3.2 if present)
+    OLLAMA_TIMEOUT=300            seconds per request (CPU-only laptops are slow)
+    OLLAMA_NUM_CTX=4096           context window; bigger costs RAM
+    OLLAMA_THINK=0                1 lets "thinking" models (Qwen3, ...) reason
+                                  first: better answers, several times slower
+    OLLAMA_KEEP_ALIVE=30m         keep the model loaded between requests
+
+Built to run on a laptop CPU with a small model (3-4B): "thinking" is off,
+the temperature is low, and the model stays loaded, so a review takes tens
+of seconds rather than minutes.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
 from typing import Callable
@@ -41,8 +52,42 @@ def enabled() -> bool:
     return _override is not None or os.getenv("USE_LLM", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
+_tags_cache: tuple[float, list[str]] | None = None
+
+
+def pulled_models(max_age_s: float = 60.0) -> list[str]:
+    """Names of the models the Ollama server has pulled ([] if unreachable)."""
+    global _tags_cache
+    if _tags_cache and time.monotonic() - _tags_cache[0] < max_age_s:
+        return _tags_cache[1]
+    try:
+        with urllib.request.urlopen(f"{base_url()}/api/tags", timeout=3) as resp:
+            names = [m.get("name") or m.get("model") for m in json.loads(resp.read()).get("models", [])]
+        names = [n for n in names if n]
+    except (urllib.error.URLError, OSError, ValueError):
+        names = []
+    _tags_cache = (time.monotonic(), names)
+    return names
+
+
+def _same_model(name: str, want: str) -> bool:
+    """'qwen3:4b' == 'qwen3:4b'; 'llama3.2' == 'llama3.2:latest'."""
+    name, want = name.lower(), want.lower()
+    return name == want or (":" not in want and name == f"{want}:latest")
+
+
 def model() -> str:
-    return os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
+    """OLLAMA_MODEL, else the default if pulled, else the only/first model pulled."""
+    want = os.getenv("OLLAMA_MODEL", "").strip()
+    if want:
+        return want
+    if _override is not None:
+        return DEFAULT_MODEL
+    pulled = [n for n in pulled_models() if "embed" not in n.lower()]
+    for name in pulled:
+        if _same_model(name, DEFAULT_MODEL):
+            return name
+    return pulled[0] if pulled else DEFAULT_MODEL
 
 
 def base_url() -> str:
@@ -58,22 +103,42 @@ def base_url() -> str:
     return url
 
 
-def _timeout() -> float:
+def _env_number(name: str, default: float) -> float:
     try:
-        return float(os.getenv("OLLAMA_TIMEOUT", "60"))
+        return float(os.getenv(name, default))
     except ValueError:
-        return 60.0
+        return default
+
+
+def _timeout() -> float:
+    return _env_number("OLLAMA_TIMEOUT", 300.0)
 
 
 def _ollama(system: str, prompt: str) -> str:
-    body = json.dumps({
+    payload = {
         "model": model(), "system": system, "prompt": prompt,
         "format": "json", "stream": False,
+        "keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
         # Low temperature: we want the same answer for the same plan.
-        "options": {"temperature": 0.1},
-    }).encode()
+        "options": {"temperature": 0.1,
+                    "num_ctx": int(_env_number("OLLAMA_NUM_CTX", 4096))},
+        # Thinking models (Qwen3, DeepSeek-R1) would otherwise "reason" for
+        # hundreds of tokens first: minutes on a CPU, for a JSON answer.
+        "think": os.getenv("OLLAMA_THINK", "0").strip().lower() in {"1", "true", "yes", "on"},
+    }
+    try:
+        return _post_generate(payload)
+    except urllib.error.HTTPError as exc:
+        # Older Ollama, or a model without a thinking switch: try without it.
+        if exc.code == 400 and "think" in payload:
+            payload.pop("think")
+            return _post_generate(payload)
+        raise
+
+
+def _post_generate(payload: dict) -> str:
     req = urllib.request.Request(
-        f"{base_url()}/api/generate", data=body,
+        f"{base_url()}/api/generate", data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=_timeout()) as resp:
@@ -98,7 +163,8 @@ def complete_json(system: str, prompt: str) -> dict | None:
 
 
 def _parse_json(raw: str):
-    raw = (raw or "").strip()
+    # A thinking model may still put its reasoning in front of the answer.
+    raw = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip()
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
@@ -112,20 +178,26 @@ def _parse_json(raw: str):
 def status() -> dict:
     """What the UI shows: is the LLM on, reachable, and is the model there?"""
     info = {"enabled": enabled(), "model": model(), "url": base_url(),
-            "reachable": False, "model_available": False, "last_error": _last_error}
+            "reachable": False, "model_available": False, "models": [],
+            "last_error": _last_error}
     if _override is not None:
         info.update(reachable=True, model_available=True, url="(test client)")
         return info
     if not info["enabled"]:
         return info
-    try:
-        with urllib.request.urlopen(f"{base_url()}/api/tags", timeout=3) as resp:
-            tags = json.loads(resp.read()).get("models", [])
+    pulled = pulled_models(max_age_s=0)
+    if pulled:
         info["reachable"] = True
-        names = {t.get("name", "") for t in tags} | {t.get("model", "") for t in tags}
-        want = model()
-        info["model_available"] = any(
-            n == want or n.split(":")[0] == want.split(":")[0] for n in names if n)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        info["last_error"] = f"{type(exc).__name__}: {exc}"
+        info["models"] = pulled
+        info["model_available"] = any(_same_model(n, info["model"]) for n in pulled)
+        if not info["model_available"]:
+            info["last_error"] = (f"Model '{info['model']}' is not pulled; "
+                                  f"available: {', '.join(pulled)}. Set OLLAMA_MODEL.")
+    else:
+        try:
+            urllib.request.urlopen(f"{base_url()}/api/tags", timeout=3).close()
+            info["reachable"] = True  # running, but nothing pulled yet
+            info["last_error"] = "Ollama is running but has no models; run: ollama pull qwen3:4b"
+        except (urllib.error.URLError, OSError) as exc:
+            info["last_error"] = f"{type(exc).__name__}: {exc}"
     return info

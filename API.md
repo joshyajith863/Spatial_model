@@ -298,12 +298,15 @@ Assumptions the geometry cannot make: room types, and doubtful detections.
   above `min_confidence` name rooms that have no name or only an automatic one. Issues are only
   suggestions, accepted with `/edits {"accept": [i]}`.
 - **Output (200):** `BlueprintSummary` plus `source` (`llm`/`rules`), `applied`, `suggestions`, `notes`.
-  Upload runs this review automatically when an LLM is configured (`?review=auto`, the default);
-  `?review=on` also runs the rules review, `off` skips it.
+  Upload runs this review only with `?review=on`, or `?review=auto` (the default) when
+  `USE_LLM=1` and `LLM_REVIEW_ON_UPLOAD=1` (a CPU model adds about a minute).
 
 ### `GET /api/llm/status`
-`{"enabled", "model", "url", "reachable", "model_available", "last_error"}`. Configure the LLM with
-`USE_LLM=1`, `OLLAMA_URL` (or `OLLAMA_HOST`), `OLLAMA_MODEL` (default `llama3.2`) and `OLLAMA_TIMEOUT`.
+`{"enabled", "model", "url", "reachable", "model_available", "models", "last_error"}`. Configure
+the LLM with `USE_LLM=1`, `OLLAMA_MODEL` (e.g. `qwen3:4b`; unset picks a pulled model),
+`OLLAMA_URL` / `OLLAMA_HOST`, `OLLAMA_TIMEOUT` (300), `OLLAMA_NUM_CTX` (4096), `OLLAMA_THINK` (0)
+and `OLLAMA_KEEP_ALIVE` (30m). Corrections and queries try rules first and use the model only
+for what the rules cannot read.
 
 ### `POST /api/blueprints/ocr`
 Stage 3 of the CV pipeline: OCR a **raster** blueprint for room labels and dimension strings.

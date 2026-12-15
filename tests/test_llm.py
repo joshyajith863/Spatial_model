@@ -245,9 +245,48 @@ def test_llm_that_misunderstands_falls_back_to_rules(bp_id, fake_llm):
     assert _rooms(body)["room_1"]["label"] == "Hallway"
 
     fake_llm(TimeoutError("ollama is asleep"))
-    body = _correct(bp_id, "room 0 is the living room")
+    body = _correct(bp_id, "room 0 is the living room; the blob by the door is a desk")
     assert body["interpreted_by"] == "rules"
+    assert _rooms(body)["room_0"]["label"] == "Living Room"
     assert any("not reachable" in n for n in body["notes"])
+
+
+def test_clear_corrections_skip_the_slow_llm(bp_id, fake_llm):
+    calls = fake_llm({"ops": [{"op": "delete_room", "room": "room_0"}]})
+    body = _correct(bp_id, "room 2 is the sauna and room 3 is a wc")
+    assert body["interpreted_by"] == "rules" and calls == []
+    # A description is not a name: that goes to the LLM.
+    _correct(bp_id, "room 1 is next to the sauna")
+    assert len(calls) == 1
+
+
+def test_thinking_is_off_and_a_pulled_model_is_picked(monkeypatch):
+    sent = {}
+
+    class Resp:
+        def __init__(self, body): self.body = body
+        def read(self): return self.body
+        def close(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    def urlopen(req, timeout=None):
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/api/tags"):
+            return Resp(json.dumps({"models": [{"name": "nomic-embed-text:latest"},
+                                               {"name": "qwen3:4b"}]}).encode())
+        sent.update(json.loads(req.data), timeout=timeout)
+        return Resp(json.dumps({"response": '<think>hmm</think>{"ok": true}'}).encode())
+
+    monkeypatch.setenv("USE_LLM", "1")
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    monkeypatch.setattr(llm, "_tags_cache", None)
+    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+    assert llm.complete_json("s", "p") == {"ok": True}
+    assert sent["model"] == "qwen3:4b" and sent["think"] is False
+    assert sent["timeout"] >= 300 and sent["keep_alive"] == "30m"
+    status = llm.status()
+    assert status["model_available"] and status["models"][-1] == "qwen3:4b"
 
 
 # --- review: assumptions -------------------------------------------------------------
@@ -344,8 +383,10 @@ def test_calibration_keeps_labels_corrections_and_fixtures(bp_id, no_llm):
 def test_query_translator_uses_the_shared_client(fake_llm):
     from app.voice import translator
 
-    fake_llm({"intent": "compute_area", "room": "sauna"})
-    assert translator.parse("how big is the sweaty room").room == "sauna"
+    calls = fake_llm({"intent": "find_path", "room_from": "sauna", "room_to": "exit"})
+    assert translator.parse("area of the kitchen").room == "kitchen"   # rules, no LLM call
+    assert calls == []
+    assert translator.parse("where do I go from the sauna to get out").room_from == "sauna"
 
 
 def test_a_persons_name_moves_an_assumed_duplicate_aside_and_drops_stale_suggestions(bp_id, fake_llm):

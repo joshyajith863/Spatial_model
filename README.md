@@ -113,15 +113,28 @@ people can correct anything in plain words. Both go through one set of edit ops
   human, drawing, OCR, fixtures, LLM, rules). OCR, fixtures and the review never overwrite a
   name a person gave. A name that looks unlikely (a 1 m² "Bedroom") is kept, with a note.
 
-Configure it with environment variables before starting the server:
+Configure it with environment variables before starting the server. A small model on a
+laptop CPU is enough, e.g. Qwen3 4B (`ollama pull qwen3:4b`):
 
 ```bash
-USE_LLM=1 OLLAMA_URL=http://localhost:11434 OLLAMA_MODEL=llama3.2 uvicorn app.main:app --host 0.0.0.0 --port 8000
+USE_LLM=1 OLLAMA_MODEL=qwen3:4b uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-`OLLAMA_HOST` works too, and so does a full `/api/generate` URL. `OLLAMA_TIMEOUT` (seconds,
-default 60) sets the timeout. `GET /api/llm/status` shows whether the server is reachable and
-the model is pulled. Any LLM failure falls back to rules; the app never stops working without one.
+On Windows PowerShell: `$env:USE_LLM="1"; $env:OLLAMA_MODEL="qwen3:4b"` and then the uvicorn
+command. Without `OLLAMA_MODEL`, the app uses whichever model Ollama has pulled.
+
+Tuned for a CPU without much RAM:
+- Rules go first. Clear sentences ("room 3 is the sauna") and ordinary questions are answered
+  instantly; only what the rules cannot read goes to the model.
+- "Thinking" is off (`OLLAMA_THINK=0`). Qwen3 would otherwise reason for minutes before answering.
+- The model stays loaded for 30 minutes (`OLLAMA_KEEP_ALIVE`). The context is 4096 tokens
+  (`OLLAMA_NUM_CTX`); a plan description is about 1k.
+- The timeout is 300 s (`OLLAMA_TIMEOUT`). An AI review takes about a minute on a CPU, so
+  uploads do not run it unless `LLM_REVIEW_ON_UPLOAD=1`. Use the *AI review* button instead.
+
+`OLLAMA_URL` / `OLLAMA_HOST` point at another machine. `GET /api/llm/status` shows whether the
+server is reachable, which models are pulled, and whether the chosen one is among them. Any LLM
+failure falls back to rules; the app never stops working without one.
 
 ## Academic Foundations
 

@@ -290,7 +290,7 @@ function FixPanel({ blueprint, onChange }) {
         {llmOn
           ? <>LLM <b>{status.model}</b> reads your corrections and reviews the plan.</>
           : status?.enabled
-            ? <>LLM is on but not reachable at {status.url}; plain rules are used.</>
+            ? <>LLM is on but not ready ({status.last_error || `not reachable at ${status.url}`}); plain rules are used.</>
             : <>No LLM configured (USE_LLM=1); plain rules read your corrections.</>}
       </p>
       <textarea
@@ -306,7 +306,7 @@ function FixPanel({ blueprint, onChange }) {
         </button>
         <button type="button" disabled={!!busy} onClick={runReview}
                 title="Let the LLM (or rules) name rooms and flag doubtful detections">
-          {busy === "review" ? "Reviewing…" : "AI review"}
+          {busy === "review" ? "Reviewing… (≈1 min on CPU)" : "AI review"}
         </button>
         <button type="button" disabled={!!busy || !(fp.corrections?.length || assumptions.length)}
                 onClick={() => act("undo", () => undo(blueprint.id)).then((r) => r && setReply(null))}>

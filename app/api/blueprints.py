@@ -113,8 +113,10 @@ async def upload_blueprint(
     review: Literal["auto", "on", "off"] = Query(
         "auto",
         description="Let the LLM review the plan (room types, doubtful detections). "
-                    "'auto' runs it when an LLM is configured (USE_LLM=1); 'on' also "
-                    "runs the rule-based review without one. See POST /{id}/review.",
+                    "'auto' runs it when an LLM is configured (USE_LLM=1) and "
+                    "LLM_REVIEW_ON_UPLOAD=1 (off by default: a CPU model adds a minute "
+                    "to the upload); 'on' always runs it, with rules if there is no LLM. "
+                    "See POST /{id}/review.",
     ),
 ):
     blueprint_id = str(uuid.uuid4())
@@ -159,7 +161,7 @@ async def upload_blueprint(
             except Exception as exc:  # noqa: BLE001 - labels must not fail the upload
                 floorplan.warnings.append(f"Room labels skipped: {exc}")
 
-    if review == "on" or (review == "auto" and llm.enabled()):
+    if review == "on" or (review == "auto" and llm.enabled() and _review_on_upload()):
         try:
             source, found, _notes = review_plan(floorplan)
             applied = sum(1 for a in found if a.applied)
@@ -517,6 +519,13 @@ def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
 
 
 # --- Organic corrections: people and the LLM ---------------------------------
+def _review_on_upload() -> bool:
+    import os
+
+    return os.getenv("LLM_REVIEW_ON_UPLOAD", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+
 HISTORY_LIMIT = 30
 
 
