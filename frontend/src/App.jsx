@@ -291,7 +291,7 @@ function FixPanel({ blueprint, onChange }) {
           ? <>LLM <b>{status.model}</b> reads your corrections and reviews the plan.</>
           : status?.enabled
             ? <>LLM is on but not ready ({status.last_error || `not reachable at ${status.url}`}); plain rules are used.</>
-            : <>No LLM configured (USE_LLM=1); plain rules read your corrections.</>}
+            : <>No LLM: {status?.last_error || "start Ollama and reload"}. Plain rules read your corrections.</>}
       </p>
       <textarea
         className="fix-input"

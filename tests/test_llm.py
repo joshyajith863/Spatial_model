@@ -70,7 +70,6 @@ def bp_id():
 @pytest.fixture
 def fake_llm(monkeypatch):
     """Install a fake model; `answers` is a list of dicts (or raw strings) it returns."""
-    monkeypatch.delenv("USE_LLM", raising=False)
     calls = []
 
     def install(*answers):
@@ -92,7 +91,6 @@ def fake_llm(monkeypatch):
 
 @pytest.fixture
 def no_llm(monkeypatch):
-    monkeypatch.delenv("USE_LLM", raising=False)
     llm.set_client(None)
 
 
@@ -108,7 +106,18 @@ def _rooms(body):
 
 # --- client -------------------------------------------------------------------
 
-def test_llm_off_by_default_and_status(no_llm):
+def test_a_running_ollama_is_used_without_configuration(monkeypatch):
+    monkeypatch.delenv("USE_LLM", raising=False)
+    monkeypatch.setattr(llm, "pulled_models", lambda max_age_s=30.0: [])
+    assert llm.enabled() is False
+    assert "Start Ollama" in llm.status()["last_error"]
+    monkeypatch.setattr(llm, "pulled_models", lambda max_age_s=30.0: ["qwen3:4b"])
+    assert llm.enabled() is True and llm.model() == "qwen3:4b"
+    monkeypatch.setenv("USE_LLM", "0")
+    assert llm.enabled() is False
+
+
+def test_llm_off_and_status(no_llm):
     assert llm.complete_json("s", "p") is None
     status = client.get("/api/llm/status").json()
     assert status["enabled"] is False and "model" in status

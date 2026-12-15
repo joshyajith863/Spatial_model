@@ -113,15 +113,18 @@ people can correct anything in plain words. Both go through one set of edit ops
   human, drawing, OCR, fixtures, LLM, rules). OCR, fixtures and the review never overwrite a
   name a person gave. A name that looks unlikely (a 1 m² "Bedroom") is kept, with a note.
 
-Configure it with environment variables before starting the server. A small model on a
-laptop CPU is enough, e.g. Qwen3 4B (`ollama pull qwen3:4b`):
+Start Ollama with a model pulled (a small one is enough on a laptop CPU, e.g.
+`ollama pull qwen3:4b`), then start the app. A running Ollama is found on its own; the
+start-up banner prints an `llm :` line saying which model it will use:
 
 ```bash
-USE_LLM=1 OLLAMA_MODEL=qwen3:4b uvicorn app.main:app --host 0.0.0.0 --port 8000
+python main.py serve --llm qwen3:4b
 ```
 
-On Windows PowerShell: `$env:USE_LLM="1"; $env:OLLAMA_MODEL="qwen3:4b"` and then the uvicorn
-command. Without `OLLAMA_MODEL`, the app uses whichever model Ollama has pulled.
+`--llm` picks the model (leave it out to use whichever one is pulled), `--llm off` uses rules
+only, and `--ollama-url http://other-pc:11434` points at another machine. With plain uvicorn,
+use the environment variables `USE_LLM` (1/0; unset = use Ollama if it is running),
+`OLLAMA_MODEL` and `OLLAMA_URL`.
 
 Tuned for a CPU without much RAM:
 - Rules go first. Clear sentences ("room 3 is the sauna") and ordinary questions are answered

@@ -8,7 +8,8 @@ to rules, so the app works the same without an LLM, only less cleverly.
 
 Configuration (read on every call, so it can change without a restart):
 
-    USE_LLM=1                     turn it on (off by default)
+    USE_LLM=1 / 0                 force it on / off; unset = on when Ollama
+                                  is running with a model pulled
     OLLAMA_URL=http://host:11434  server; a full /api/generate URL also works
     OLLAMA_HOST=host:11434        Ollama's own variable, used if OLLAMA_URL is unset
     OLLAMA_MODEL=qwen3:4b         any model you have pulled; unset = pick one
@@ -49,19 +50,29 @@ def set_client(fn: Callable[[str, str], str] | None) -> None:
 
 
 def enabled() -> bool:
-    return _override is not None or os.getenv("USE_LLM", "0").strip().lower() in {"1", "true", "yes", "on"}
+    """USE_LLM=1 forces it on, USE_LLM=0 off. Unset: on when an Ollama server
+    answers at OLLAMA_URL/OLLAMA_HOST (default localhost:11434) with a model
+    pulled, so a running Ollama is picked up without any configuration."""
+    if _override is not None:
+        return True
+    flag = os.getenv("USE_LLM", "").strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        return True
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    return any("embed" not in name.lower() for name in pulled_models())
 
 
 _tags_cache: tuple[float, list[str]] | None = None
 
 
-def pulled_models(max_age_s: float = 60.0) -> list[str]:
+def pulled_models(max_age_s: float = 30.0) -> list[str]:
     """Names of the models the Ollama server has pulled ([] if unreachable)."""
     global _tags_cache
     if _tags_cache and time.monotonic() - _tags_cache[0] < max_age_s:
         return _tags_cache[1]
     try:
-        with urllib.request.urlopen(f"{base_url()}/api/tags", timeout=3) as resp:
+        with urllib.request.urlopen(f"{base_url()}/api/tags", timeout=1.5) as resp:
             names = [m.get("name") or m.get("model") for m in json.loads(resp.read()).get("models", [])]
         names = [n for n in names if n]
     except (urllib.error.URLError, OSError, ValueError):
@@ -183,9 +194,14 @@ def status() -> dict:
     if _override is not None:
         info.update(reachable=True, model_available=True, url="(test client)")
         return info
-    if not info["enabled"]:
-        return info
     pulled = pulled_models(max_age_s=0)
+    if not info["enabled"]:
+        if os.getenv("USE_LLM", "").strip().lower() in {"0", "false", "no", "off"}:
+            info["last_error"] = "Turned off with USE_LLM=0."
+        else:
+            info["last_error"] = (f"No Ollama answering at {base_url()}. Start Ollama "
+                                  "(and pull a model, e.g. ollama pull qwen3:4b).")
+        return info
     if pulled:
         info["reachable"] = True
         info["models"] = pulled

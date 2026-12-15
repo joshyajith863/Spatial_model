@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import socket
 import subprocess
 import sys
@@ -673,7 +674,8 @@ def lan_ip() -> str:
 
 def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
           open_browser: bool = False, ssl_certfile: str | None = None,
-          ssl_keyfile: str | None = None) -> int:
+          ssl_keyfile: str | None = None, llm: str | None = None,
+          ollama_url: str | None = None) -> int:
     static_dir = ROOT / "app" / "static"
     if not static_dir.exists():
         print(f"  ! app/static not found at {static_dir}")
@@ -695,6 +697,24 @@ def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
         print(f"  calibrate: {scheme}://{ip}:{port}/static/calibrate.html")
         print(f"  docs   : {scheme}://{ip}:{port}/docs")
         print(f"  health : {scheme}://{ip}:{port}/health")
+    # LLM (Ollama): set before the app imports, so the reloader child sees it too.
+    if llm == "off":
+        os.environ["USE_LLM"] = "0"
+    elif llm:
+        os.environ["USE_LLM"] = "1"
+        if llm != "on":
+            os.environ["OLLAMA_MODEL"] = llm
+    if ollama_url:
+        os.environ["OLLAMA_URL"] = ollama_url
+    from app.llm import client as llm_client
+
+    llm_info = llm_client.status()
+    if llm_info["enabled"] and llm_info["model_available"]:
+        print(f"  llm    : {llm_info['model']} via {llm_info['url']}")
+    elif llm_info["enabled"]:
+        print(f"  llm    : ! {llm_info['last_error'] or 'not reachable at ' + llm_info['url']}")
+    else:
+        print(f"  llm    : off ({llm_info['last_error']})")
     print(f"\n  host={host} port={port} reload={reload} scheme={scheme}")
     if not ssl_certfile:
         print("  phones need HTTPS for WebXR: pass --certfile cert.pem --keyfile key.pem")
@@ -987,6 +1007,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--certfile", default=None,
                          help="TLS certificate (PEM). HTTPS is required for WebXR on a phone.")
     serve_p.add_argument("--keyfile", default=None, help="TLS private key (PEM)")
+    serve_p.add_argument("--llm", default=None, metavar="MODEL",
+                         help="Ollama model to use, e.g. qwen3:4b ('on' = any pulled "
+                              "model, 'off' = rules only). Default: use Ollama if it is running.")
+    serve_p.add_argument("--ollama-url", default=None, dest="ollama_url",
+                         help="Ollama server, default http://localhost:11434")
 
     sub.add_parser("download", help="download the pretrained UNet weights")
     sub.add_parser("check", help="show environment / dataset status")
@@ -1028,7 +1053,8 @@ def main(argv: list[str] | None = None) -> int:
         return load_segmenter(device=args.device, image=args.image)
     if args.command == "serve":
         return serve(host=args.host, port=args.port, reload=args.reload, open_browser=args.open,
-                     ssl_certfile=args.certfile, ssl_keyfile=args.keyfile)
+                     ssl_certfile=args.certfile, ssl_keyfile=args.keyfile,
+                     llm=args.llm, ollama_url=args.ollama_url)
     if args.command == "inspect":
         return inspect_checkpoint(args.paths)
     if args.command == "download":
