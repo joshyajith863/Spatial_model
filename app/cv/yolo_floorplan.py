@@ -522,6 +522,9 @@ def parse_raster_yolo(
     _probe = _FP(source_format="raster", bounds=(0, 0, 0, 0), walls=walls, rooms=rooms,
                  openings=openings)
     _walls_out, _walls_cut, _openings_out = drop_outside_structure(_probe)
+    # Clean corners (log-corner overhangs, overshoot) and doors across walls.
+    from app.parsers.corners import tidy as _tidy_corners
+    warnings.extend(_tidy_corners(_probe))
     walls, openings = _probe.walls, _probe.openings
     if _walls_out or _walls_cut or _openings_out:
         warnings.append(

@@ -89,6 +89,17 @@ Printed dimensions are supported too: `POST .../calibrate` accepts the text itse
 `GET /api/blueprints/{id}/dimensions` lists the dimension strings OCR found so you can pick
 the one next to your two clicks.
 
+## Cleaning up raster results
+
+After either engine, `app/parsers/corners.py` tidies what reads as errors in 2D and 3D:
+- **Corner overhangs:** log-house corners are drawn with the logs crossing, and scans overshoot.
+  A free wall end that runs up to 0.7 m past a crossing wall is cut back to that wall's outer
+  face, giving a clean filled corner. Tee junctions and door jambs are left alone.
+- **Doors across walls:** a door read from its swing arc can come out perpendicular to its wall.
+  It is turned to lie along the wall (or the window line) it crosses, at most 1.2 m wide, and a
+  window under it gives up that stretch.
+- **Windows on top of windows:** overlapping windows on one line are merged.
+
 ## Corrections and the LLM
 
 Geometry stays deterministic: walls, rooms, areas, doors, stairs and every number come from the

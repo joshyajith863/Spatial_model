@@ -119,3 +119,18 @@ def test_a_door_off_the_walls_gets_no_floating_lintel():
     import numpy as np
     from app.mesh.builder import _anchored_openings, MeshOptions
     assert len(_anchored_openings(fp, MeshOptions())) == 2
+
+
+def test_optional_gable_roof_sits_on_the_walls():
+    from app.mesh.builder import MeshOptions, build_scene, sample_floorplan
+
+    fp = sample_floorplan()
+    scene, _ = build_scene(fp)
+    assert "roof" not in scene.geometry          # off unless asked for
+    scene, warnings = build_scene(fp, MeshOptions(include_roof=True))
+    roof, walls = scene.geometry["roof"], scene.geometry["walls"]
+    # Eaves overhang the walls; the ridge is above the wall tops.
+    assert roof.bounds[0][0] < walls.bounds[0][0] and roof.bounds[1][0] > walls.bounds[1][0]
+    assert roof.bounds[1][1] > walls.bounds[1][1] + 1.0
+    assert roof.bounds[0][1] < walls.bounds[1][1] <= roof.bounds[1][1]
+    assert any("gable" in w for w in warnings)

@@ -50,6 +50,9 @@
       <button id="btnReset">Reset view</button>
       <button id="btnCalibrate">Calibrate scale</button>
     </div>
+    <div class="row">
+      <button id="btnRoof" disabled title="Simple gable roof (assumed, not from the plan). Always on in VR unless you turn it off here.">Roof: off</button>
+    </div>
   </div>
 
   <div id="help">Drag to orbit · scroll to zoom · in VR: point + trigger to teleport</div>
@@ -133,6 +136,7 @@
           clearModel();
           model = gltf.scene;
           scene.add(model);
+          setupRoof(model);
           frameModel(model);
           const info = describe(model);
           elMeta.textContent = `${label || 'Model'}\n${info}`;
@@ -227,6 +231,34 @@
     // Disable desktop orbit controls while immersed; re-enable on exit.
     renderer.xr.addEventListener('sessionstart', () => { controls.enabled = false; });
     renderer.xr.addEventListener('sessionend',   () => { controls.enabled = true;  });
+
+    // ---- Roof: hidden while orbiting (so you can look into the rooms), shown
+    // in VR (so walking through feels like being inside a house). The button
+    // overrides both. ---------------------------------------------------------
+    const btnRoof = document.getElementById('btnRoof');
+    let roofNode = null;
+    let roofChoice = null; // null = automatic; true/false = the user's choice
+    function roofVisible() {
+      if (roofChoice !== null) return roofChoice;
+      return renderer.xr.isPresenting;
+    }
+    function applyRoof() {
+      if (!roofNode) return;
+      roofNode.visible = roofVisible();
+      btnRoof.textContent = `Roof: ${roofNode.visible ? 'on' : 'off'}${roofChoice === null ? ' (auto)' : ''}`;
+    }
+    function setupRoof(root) {
+      roofNode = root.getObjectByName('roof') || null;
+      btnRoof.disabled = !roofNode;
+      if (!roofNode) { btnRoof.textContent = 'Roof: none'; return; }
+      roofNode.traverse((o) => {
+        if (o.isMesh && o.material) { o.material.side = THREE.DoubleSide; o.castShadow = true; }
+      });
+      applyRoof();
+    }
+    btnRoof.onclick = () => { roofChoice = !(roofNode && roofNode.visible); applyRoof(); };
+    renderer.xr.addEventListener('sessionstart', applyRoof);
+    renderer.xr.addEventListener('sessionend', applyRoof);
 
     // ---- Buttons ------------------------------------------------------------
     document.getElementById('btnSample').onclick = () =>

@@ -1,0 +1,64 @@
+"""Corner overhangs, doors across walls, windows on top of windows."""
+
+import pytest
+
+pytest.importorskip("shapely")
+
+from app.models import NormalizedFloorplan, Opening, Point, Wall
+from app.parsers.corners import (align_crossing_openings, merge_overlapping_windows,
+                                 tidy, trim_overhangs)
+
+
+def W(x0, y0, x1, y1, t=0.2):
+    return Wall(start=Point(x=x0, y=y0), end=Point(x=x1, y=y1), thickness_m=t)
+
+
+def fp(walls, openings=()):
+    return NormalizedFloorplan(source_format="raster", bounds=(0, 0, 10, 10),
+                               walls=list(walls), rooms=[], openings=list(openings))
+
+
+def test_log_corner_overhangs_are_cut_to_a_clean_corner():
+    # A box whose walls cross 0.4 m past every corner, like a log house.
+    plan = fp([W(-0.4, 0, 6.4, 0), W(6, -0.4, 6, 4.4), W(6.4, 4, -0.4, 4), W(0, 4.4, 0, -0.4)])
+    assert trim_overhangs(plan) == 8
+    bottom, right, top, left = plan.walls
+    # Each wall now ends at the outer face of the wall it meets (0.1 m past the centreline).
+    assert (bottom.start.x, bottom.end.x) == pytest.approx((-0.1, 6.1))
+    assert (right.start.y, right.end.y) == pytest.approx((-0.1, 4.1))
+    assert (left.start.y, left.end.y) == pytest.approx((4.1, -0.1))
+
+
+def test_tee_junctions_and_door_jambs_are_left_alone():
+    plan = fp(
+        [W(0, 0, 6, 0), W(3, 0, 3, 3),            # a tee: the partition ends on the wall
+         W(0, 3, 2.2, 3), W(2, 3.5, 2, 2.0)],     # crossing stub 0.2 m past, but a door jamb
+        [Opening(kind="door", start=Point(x=2.2, y=3), end=Point(x=3.0, y=3), width_m=0.8)],
+    )
+    trim_overhangs(plan)
+    assert plan.walls[1].start.y == pytest.approx(0)      # tee untouched
+    assert plan.walls[2].end.x == pytest.approx(2.2)      # jamb untouched
+
+
+def test_a_door_across_a_wall_is_turned_along_it():
+    plan = fp([W(5, 0, 5, 6)],
+              [Opening(kind="door", start=Point(x=4.2, y=3), end=Point(x=6.0, y=3), width_m=1.8)])
+    assert align_crossing_openings(plan) == 1
+    door = plan.openings[0]
+    assert door.start.x == pytest.approx(5) and door.end.x == pytest.approx(5)
+    assert sorted([door.start.y, door.end.y]) == pytest.approx([2.4, 3.6])  # capped at 1.2 m
+    assert door.wall_index == 0
+
+
+def test_a_door_across_a_window_takes_its_stretch_and_windows_merge():
+    plan = fp([W(10, 0, 10, 3), W(10, 8, 10, 10)], [
+        Opening(kind="window", start=Point(x=10, y=3), end=Point(x=10, y=8), width_m=5),
+        Opening(kind="window", start=Point(x=10, y=6), end=Point(x=10, y=7), width_m=1),
+        Opening(kind="door", start=Point(x=9.2, y=3.6), end=Point(x=10.8, y=3.6), width_m=1.6),
+    ])
+    notes = tidy(plan)
+    assert any("Merged 1" in n for n in notes) and any("Turned 1" in n for n in notes)
+    window, door = plan.openings
+    assert (window.kind, door.kind) == ("window", "door")
+    assert sorted([door.start.y, door.end.y]) == pytest.approx([3.0, 4.2])   # pushed to the wall end
+    assert sorted([window.start.y, window.end.y]) == pytest.approx([4.2, 8.0])

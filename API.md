@@ -334,8 +334,15 @@ directly onto the source image. Uses PaddleOCR (lite), loaded once per process.
 ### `GET /api/blueprints/{blueprint_id}/glb`
 Extrude the stored floorplan with the default mesh options and return the GLB bytes
 (`model/gltf-binary`). Shortcut for the `/api/mesh/to-glb` POST → URL round-trip; rebuilds on
-every call, so it always reflects `PATCH`/`/calibrate` edits.
+every call, so it always reflects `PATCH`/`/calibrate` edits (sent with `Cache-Control: no-store`).
 
+- **Query:** `roof` (default `true`): add a simple gable roof as the node `roof`. It is assumed,
+  not read from the plan: the outline's minimum rotated rectangle, ridge along the long side,
+  30° pitch, 0.4 m overhang, gable ends closed. The viewer hides it while orbiting and shows it
+  in VR; its *Roof* button overrides that.
+- Doors and windows that rest on no wall in line with them (e.g. one detected inside a room or
+  across a corridor) are left out of the 3D model instead of getting a floating lintel. The mesh
+  warnings say how many.
 - **Errors:** **404** unknown id · **409** no parsed floorplan · **422** mesh could not be built.
 
 ### `GET /api/blueprints/{blueprint_id}/hud`

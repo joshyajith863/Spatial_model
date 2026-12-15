@@ -1,0 +1,290 @@
+"""Tidy wall corners and openings that cross walls (raster plans).
+
+Two artefacts that read as errors in 2D and 3D:
+
+* Overhanging corners. Log houses draw their corners with the logs crossing
+  ("+" instead of "L"), and scans often run a wall a little past the wall it
+  meets. A free wall end that runs on past a crossing wall by at most
+  OVERHANG_MAX_M is cut back to that wall's outer face, so the two walls
+  meet in a clean, filled corner.
+* Windows on top of windows. The model can find a long window and shorter
+  ones inside it; they are merged into one.
+* Openings across a wall. A door read from its swing arc can come out
+  perpendicular to its wall (the arc is wider than the gap). An opening that
+  crosses a wall at a steep angle is turned to lie along that wall, centred
+  where it crossed, so it is cut into the wall instead of sticking out.
+
+Ends that hold an opening (a door jamb) are never trimmed.
+"""
+
+from __future__ import annotations
+
+import math
+
+from app.models import NormalizedFloorplan, Point
+
+OVERHANG_MAX_M = 0.7      # longest corner overhang trimmed
+FREE_END_TOL_M = 0.08     # another wall closer than this to an end = joined there
+JAMB_TOL_M = 0.25         # an opening end this close to a wall end = a jamb
+DEFAULT_T = 0.2
+
+
+def _seg_intersection(p, r, q, s):
+    """Intersection of p + t*r and q + u*s; returns (t, u) or None if parallel."""
+    cross = r[0] * s[1] - r[1] * s[0]
+    if abs(cross) < 1e-9:
+        return None
+    qp = (q[0] - p[0], q[1] - p[1])
+    t = (qp[0] * s[1] - qp[1] * s[0]) / cross
+    u = (qp[0] * r[1] - qp[1] * r[0]) / cross
+    return t, u
+
+
+def _dist_point_seg(pt, a, b) -> float:
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    L2 = ax * ax + ay * ay
+    if L2 <= 0:
+        return math.dist(pt, a)
+    t = max(0.0, min(1.0, ((pt[0] - a[0]) * ax + (pt[1] - a[1]) * ay) / L2))
+    return math.dist(pt, (a[0] + t * ax, a[1] + t * ay))
+
+
+def trim_overhangs(fp: NormalizedFloorplan, max_m: float = OVERHANG_MAX_M) -> int:
+    """Cut free wall ends that run past a crossing wall back to its outer face.
+
+    In place; wall indexes are unchanged (walls only get shorter). Returns the
+    number of ends trimmed.
+    """
+    walls = fp.walls
+    segs = [((w.start.x, w.start.y), (w.end.x, w.end.y), w.thickness_m or DEFAULT_T)
+            for w in walls]
+    jamb_points = [(p.x, p.y) for o in fp.openings for p in (o.start, o.end)]
+    trimmed = 0
+    for i, wall in enumerate(walls):
+        for end_attr in ("start", "end"):
+            a, b, _ = segs[i]
+            end, other = (a, b) if end_attr == "start" else (b, a)
+            length = math.dist(a, b)
+            if length < 1e-6:
+                break
+            direction = ((other[0] - end[0]) / length, (other[1] - end[1]) / length)  # inward
+            if any(math.dist(end, j) <= JAMB_TOL_M for j in jamb_points):
+                continue
+            best = None
+            for k, (c, d, tk) in enumerate(segs):
+                if k == i:
+                    continue
+                sk = (d[0] - c[0], d[1] - c[1])
+                lk = math.hypot(*sk)
+                if lk < 1e-6:
+                    continue
+                # Only crossing walls, not ones running alongside.
+                if abs(direction[0] * sk[0] + direction[1] * sk[1]) / lk > 0.5:
+                    continue
+                hit = _seg_intersection(end, direction, c, sk)
+                if hit is None:
+                    continue
+                t, u = hit
+                reach = tk / 2 + 0.05
+                if not (-reach / lk <= u <= 1 + reach / lk):
+                    continue  # the crossing wall does not get that far
+                # Distance from the end to the crossing wall's outer face.
+                cut = t - tk / 2
+                if cut <= 0.03 or t > max_m + tk / 2 or t >= length - 0.05:
+                    continue
+                if best is None or t < best[0]:
+                    best = (t, cut, k)
+            if best is None:
+                continue
+            t, cut, k = best
+            # A free end only: no third wall meets the overhang itself.
+            c_end = (end[0] + direction[0] * cut * 0.5, end[1] + direction[1] * cut * 0.5)
+            if any(m not in (i, best[2]) and
+                   _dist_point_seg(end, segs[m][0], segs[m][1]) <= segs[m][2] / 2 + FREE_END_TOL_M
+                   for m in range(len(segs))):
+                continue
+            if any(m not in (i, best[2]) and
+                   _dist_point_seg(c_end, segs[m][0], segs[m][1]) <= segs[m][2] / 2
+                   for m in range(len(segs))):
+                continue
+            new = Point(x=round(end[0] + direction[0] * cut, 4), y=round(end[1] + direction[1] * cut, 4))
+            setattr(wall, end_attr, new)
+            if end_attr == "start":
+                segs[i] = ((new.x, new.y), b, segs[i][2])
+            else:
+                segs[i] = (a, (new.x, new.y), segs[i][2])
+            trimmed += 1
+    return trimmed
+
+
+DOOR_MAX_M = 1.2  # a door turned onto its wall keeps at most this width
+
+
+def _lines(fp: NormalizedFloorplan, skip):
+    """Wall centrelines, plus window lines (outer walls are often all window)."""
+    for index, wall in enumerate(fp.walls):
+        yield ("wall", index, (wall.start.x, wall.start.y), (wall.end.x, wall.end.y))
+    for index, other in enumerate(fp.openings):
+        if other is not skip and other.kind == "window":
+            yield ("window", index, (other.start.x, other.start.y), (other.end.x, other.end.y))
+
+
+def align_crossing_openings(fp: NormalizedFloorplan, min_angle_deg: float = 45.0) -> int:
+    """Turn openings that cross a wall (or a window) steeply to lie along it.
+
+    A door turned onto a window's line takes that stretch from the window.
+    Returns how many were turned.
+    """
+    turned = 0
+    for opening in fp.openings:
+        p = (opening.start.x, opening.start.y)
+        q = (opening.end.x, opening.end.y)
+        length = math.dist(p, q)
+        if length < 1e-6:
+            continue
+        r = ((q[0] - p[0]) / length, (q[1] - p[1]) / length)
+        best = None
+        for kind, index, c, d in _lines(fp, opening):
+            lw = math.dist(c, d)
+            if lw < 1e-6:
+                continue
+            s_ = ((d[0] - c[0]) / lw, (d[1] - c[1]) / lw)
+            angle = math.degrees(math.acos(min(1.0, abs(r[0] * s_[0] + r[1] * s_[1]))))
+            if angle < min_angle_deg:
+                continue
+            hit = _seg_intersection(p, r, c, s_)
+            if hit is None:
+                continue
+            t, u = hit
+            if not (0.0 <= t <= length and -0.05 <= u <= lw + 0.05):
+                continue  # does not actually cross it
+            score = (kind == "wall", angle)
+            if best is None or score > best[0]:
+                best = (score, kind, index, c, s_, u, lw)
+        if best is None:
+            continue
+        _, kind, index, c, s_, u, lw = best
+        width = min(opening.width_m, DOOR_MAX_M) if opening.kind == "door" else opening.width_m
+        half = width / 2
+        if kind == "wall":
+            u = min(max(u, half), lw - half) if lw > 2 * half else lw / 2
+        cx, cy = c[0] + s_[0] * u, c[1] + s_[1] * u
+        opening.start = Point(x=round(cx - s_[0] * half, 4), y=round(cy - s_[1] * half, 4))
+        opening.end = Point(x=round(cx + s_[0] * half, 4), y=round(cy + s_[1] * half, 4))
+        opening.width_m = round(width, 3)
+        opening.wall_index = index if kind == "wall" else fp.openings[index].wall_index
+        turned += 1
+    if turned:
+        _cut_windows_under_doors(fp)
+    return turned
+
+
+def _along(o, origin, axis):
+    a = (o.start.x - origin[0]) * axis[0] + (o.start.y - origin[1]) * axis[1]
+    b = (o.end.x - origin[0]) * axis[0] + (o.end.y - origin[1]) * axis[1]
+    return min(a, b), max(a, b)
+
+
+def _collinear(o1, o2, tol=0.15):
+    p = (o1.start.x, o1.start.y)
+    d = (o1.end.x - p[0], o1.end.y - p[1])
+    L = math.hypot(*d)
+    if L < 1e-6:
+        return None
+    axis = (d[0] / L, d[1] / L)
+    e = (o2.end.x - o2.start.x, o2.end.y - o2.start.y)
+    L2 = math.hypot(*e)
+    if L2 < 1e-6 or abs(axis[0] * e[0] + axis[1] * e[1]) / L2 < 0.97:
+        return None
+    for pt in (o2.start, o2.end):
+        off = abs((pt.x - p[0]) * axis[1] - (pt.y - p[1]) * axis[0])
+        if off > tol:
+            return None
+    return p, axis
+
+
+def _set_span(o, origin, axis, lo, hi):
+    o.start = Point(x=round(origin[0] + axis[0] * lo, 4), y=round(origin[1] + axis[1] * lo, 4))
+    o.end = Point(x=round(origin[0] + axis[0] * hi, 4), y=round(origin[1] + axis[1] * hi, 4))
+    o.width_m = round(hi - lo, 3)
+
+
+def _cut_windows_under_doors(fp: NormalizedFloorplan, min_keep_m: float = 0.4) -> None:
+    keep = []
+    for window in fp.openings:
+        if window.kind != "window":
+            keep.append(window)
+            continue
+        alive = True
+        for door in fp.openings:
+            if door.kind != "door":
+                continue
+            line = _collinear(window, door)
+            if line is None:
+                continue
+            origin, axis = line
+            w0, w1 = _along(window, origin, axis)
+            d0, d1 = _along(door, origin, axis)
+            if d1 <= w0 or d0 >= w1:
+                continue
+            left, right = d0 - w0, w1 - d1
+            if max(left, right) < min_keep_m:
+                alive = False
+                break
+            if left >= right:
+                _set_span(window, origin, axis, w0, d0)
+            else:
+                _set_span(window, origin, axis, d1, w1)
+        if alive:
+            keep.append(window)
+    fp.openings = keep
+
+
+def merge_overlapping_windows(fp: NormalizedFloorplan) -> int:
+    """Windows drawn on top of each other on one line become one. Returns merges."""
+    merged = 0
+    changed = True
+    while changed:
+        changed = False
+        for i, a in enumerate(fp.openings):
+            if a.kind != "window":
+                continue
+            for j in range(i + 1, len(fp.openings)):
+                b = fp.openings[j]
+                if b.kind != "window":
+                    continue
+                line = _collinear(a, b)
+                if line is None:
+                    continue
+                origin, axis = line
+                a0, a1 = _along(a, origin, axis)
+                b0, b1 = _along(b, origin, axis)
+                if min(a1, b1) - max(a0, b0) < 0.02:
+                    continue  # touching or apart: separate windows
+                _set_span(a, origin, axis, min(a0, b0), max(a1, b1))
+                a.confidence = max(a.confidence, b.confidence)
+                if a.wall_index is None:
+                    a.wall_index = b.wall_index
+                del fp.openings[j]
+                merged += 1
+                changed = True
+                break
+            if changed:
+                break
+    return merged
+
+
+def tidy(fp: NormalizedFloorplan) -> list[str]:
+    """Run both passes; returns warnings describing what changed."""
+    notes = []
+    merged = merge_overlapping_windows(fp)
+    if merged:
+        notes.append(f"Merged {merged} window(s) drawn on top of another.")
+    turned = align_crossing_openings(fp)
+    if turned:
+        notes.append(f"Turned {turned} door(s)/window(s) that crossed a wall to lie along it.")
+    trimmed = trim_overhangs(fp)
+    if trimmed:
+        notes.append(f"Trimmed {trimmed} wall end(s) running past a corner "
+                     "(log-corner overhangs or scan overshoot).")
+    return notes

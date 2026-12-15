@@ -101,8 +101,8 @@ def to_glb(req: MeshRequest):
 @router.get("/sample/glb")
 def sample_glb():
     """Build (and cache) the sample GLB; return the raw bytes for the viewer."""
-    cache = GLB_DIR / "_sample.glb"
+    cache = GLB_DIR / "_sample_roof.glb"
     if not cache.exists():
-        result = build_glb(sample_floorplan(), MeshOptions())
+        result = build_glb(sample_floorplan(), MeshOptions(include_roof=True))
         cache.write_bytes(result.glb)
     return Response(content=cache.read_bytes(), media_type="model/gltf-binary")

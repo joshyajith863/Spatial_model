@@ -48,6 +48,10 @@ class MeshOptions:
     door_height_m: float = DEFAULT_DOOR_HEIGHT_M
     window_sill_m: float = DEFAULT_WINDOW_SILL_M
     window_head_m: float = DEFAULT_WINDOW_HEAD_M
+    # A simple gable roof over the building's outline (for walking through in VR).
+    include_roof: bool = False
+    roof_pitch_deg: float = 30.0
+    roof_overhang_m: float = 0.4
 
 
 @dataclass
@@ -89,12 +93,11 @@ OPENING_ANCHOR_REACH_M = 0.15
 def _anchored_openings(floorplan: NormalizedFloorplan, opts: MeshOptions) -> list:
     """Openings that sit in a wall: the only ones that get a lintel/sill.
 
-    Both ends must touch a wall, and at least one of those walls must run in
-    the opening's direction, in line with it (a door in a gap continues its
-    wall; next to a corner its other end may meet a cross wall). A door
-    detected in the middle of a room, pushed outside the building, or lying
-    across a corridor between two parallel walls has nothing to hang a lintel
-    from: filling the wall across it would leave a beam floating at door
+    At least one end must continue a wall (or an opening already placed)
+    that runs in the opening's direction, in line with it. A door detected in
+    the middle of a room, pushed outside the building, hanging crosswise off
+    a wall end, or lying across a corridor between two walls has nothing to
+    hang a lintel from: filling the wall across it would leave a beam floating at door
     height. Those stay in the plan (a person can fix or delete them) but are
     left out of the 3D model.
     """
@@ -107,22 +110,14 @@ def _anchored_openings(floorplan: NormalizedFloorplan, opts: MeshOptions) -> lis
     shapes = [(w, _wall_polygon(w, _thickness(w, opts)), _thickness(w, opts))
               for w in floorplan.walls]
     reach = OPENING_ANCHOR_REACH_M + OPENING_LENGTH_MARGIN_M
-    out = []
-    for opening in floorplan.openings:
+
+    def supported(opening) -> bool:
         ox, oy = opening.end.x - opening.start.x, opening.end.y - opening.start.y
         length = math.hypot(ox, oy)
         if length < 1e-6:
-            continue
+            return False
         ux, uy = ox / length, oy / length
         mx, my = (opening.start.x + opening.end.x) / 2, (opening.start.y + opening.end.y) / 2
-        touches = []
-        for point in (opening.start, opening.end):
-            end = ShapelyPoint(point.x, point.y)
-            near = [(w, t) for w, poly, t in shapes if poly.distance(end) <= reach]
-            touches.append(near)
-        if not all(touches):
-            continue
-
         def in_line(wall, thick) -> bool:
             wx, wy = wall.end.x - wall.start.x, wall.end.y - wall.start.y
             wl = math.hypot(wx, wy)
@@ -131,9 +126,28 @@ def _anchored_openings(floorplan: NormalizedFloorplan, opts: MeshOptions) -> lis
             offset = abs((mx - wall.start.x) * wy - (my - wall.start.y) * wx) / wl
             return offset <= thick / 2 + OPENING_ANCHOR_REACH_M
 
-        if any(in_line(w, t) for near in touches for w, t in near):
-            out.append(opening)
-    return out
+        # One end continuing a wall (or an opening already placed) in line is
+        # enough: a window may run a little past its wall into a gap.
+        for point in (opening.start, opening.end):
+            end = ShapelyPoint(point.x, point.y)
+            if any(poly.distance(end) <= reach and in_line(w, t) for w, poly, t in shapes):
+                return True
+        return False
+
+    # Openings next to each other (a window beside a window) rest on one
+    # another: grow the supported set until it stops changing.
+    anchored: list = []
+    pending = list(floorplan.openings)
+    while True:
+        found = [o for o in pending if supported(o)]
+        if not found:
+            break
+        anchored.extend(found)
+        pending = [o for o in pending if not any(o is f for f in found)]
+        for o in found:
+            thick = _opening_thickness(floorplan, o, opts)
+            shapes.append((o, _opening_polygon(o, thick, margin=0.0), thick))
+    return [o for o in floorplan.openings if any(o is a for a in anchored)]
 
 
 def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
@@ -271,6 +285,53 @@ def _wall_meshes(floorplan: NormalizedFloorplan, wall_geom, opts: MeshOptions):
     return meshes
 
 
+# --- Roof --------------------------------------------------------------------
+def _roof_mesh(wall_geom, floor_geom, opts: MeshOptions) -> trimesh.Trimesh | None:
+    """A "fake" gable roof: the building outline's minimum rotated rectangle,
+    ridge along its long side, eaves at wall height with an overhang, and the
+    two gable ends closed. Not a survey of the real roof (plans do not show
+    one): it is there so a VR walk-through feels like being inside a house.
+    Faces are doubled so the roof is visible from inside and outside.
+    """
+    parts = [g for g in (wall_geom, floor_geom) if g is not None and not g.is_empty]
+    if not parts:
+        return None
+    outline = unary_union(parts)
+    rect = outline.minimum_rotated_rectangle
+    if rect.is_empty or rect.area <= 0 or not hasattr(rect, "exterior"):
+        return None
+    corners = np.array(rect.exterior.coords[:4], dtype=float)
+    edges = [corners[(i + 1) % 4] - corners[i] for i in range(4)]
+    lengths = [float(np.hypot(*e)) for e in edges]
+    k = int(np.argmax(lengths))  # long side: the ridge runs along it
+    along = edges[k] / lengths[k]
+    across = edges[(k + 1) % 4] / lengths[(k + 1) % 4]
+    origin = corners[k]
+    long_side, short_side = lengths[k], lengths[(k + 1) % 4]
+    o = opts.roof_overhang_m
+    rise = (short_side / 2 + o) * np.tan(np.radians(opts.roof_pitch_deg))
+    h = opts.wall_height_m
+
+    def at(a, c, z):
+        x, y = origin + along * a + across * c
+        return [x, y, z]
+
+    # Eaves (with overhang), ridge, and the gable-end triangles over the walls.
+    eave_drop = o * np.tan(np.radians(opts.roof_pitch_deg))
+    v = [
+        at(-o, -o, h - eave_drop), at(long_side + o, -o, h - eave_drop),          # 0,1 eave A
+        at(long_side + o, short_side + o, h - eave_drop), at(-o, short_side + o, h - eave_drop),  # 2,3 eave B
+        at(-o, short_side / 2, h + rise - eave_drop), at(long_side + o, short_side / 2, h + rise - eave_drop),  # 4,5 ridge
+        at(0, 0, h), at(0, short_side, h), at(0, short_side / 2, h + rise - eave_drop),  # 6,7,8 gable 1
+        at(long_side, 0, h), at(long_side, short_side, h), at(long_side, short_side / 2, h + rise - eave_drop),  # 9,10,11 gable 2
+    ]
+    faces = [[0, 1, 5], [0, 5, 4], [2, 3, 4], [2, 4, 5], [6, 8, 7], [9, 10, 11]]
+    faces += [f[::-1] for f in faces]  # double-sided
+    mesh = trimesh.Trimesh(vertices=np.array(v), faces=np.array(faces), process=False)
+    mesh.apply_transform(_TO_WORLD)
+    return mesh
+
+
 def _paint(mesh: trimesh.Trimesh, rgba) -> trimesh.Trimesh:
     r, g, b, a = rgba
     mesh.visual.material = trimesh.visual.material.PBRMaterial(
@@ -326,7 +387,7 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
     loose = len(floorplan.openings) - len(cut) if opts.include_openings else 0
     if loose and walls is not None:
         warnings.append(
-            f"{loose} door(s)/window(s) are not on a wall (both ends need one), so the "
+            f"{loose} door(s)/window(s) are not on a wall, so the "
             "3D model leaves them out instead of drawing a floating lintel. Delete or "
             "fix them in the plan if they are wrong.")
     if cut and walls is not None:
@@ -355,6 +416,16 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
         scene.add_geometry(walls, node_name="walls", geom_name="walls")
     if floors is not None:
         scene.add_geometry(floors, node_name="floors", geom_name="floors")
+
+    if opts.include_roof:
+        roof = _roof_mesh(wall_geom, floor_geom, opts)
+        if roof is not None:
+            roof.apply_translation(shift)
+            _paint(roof, [0.55, 0.22, 0.16, 1.0])
+            scene.add_geometry(roof, node_name="roof", geom_name="roof")
+            warnings.append(
+                f"Roof: a simple {opts.roof_pitch_deg:g}° gable over the outline "
+                "(assumed; plans do not show the roof).")
 
     if opts.include_ceiling:
         ceiling = _combine(_extrude_to_world(floor_geom, opts.slab_m))
