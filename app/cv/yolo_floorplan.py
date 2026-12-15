@@ -562,6 +562,14 @@ def parse_raster_yolo(
     if stairs:
         warnings.append(f"{len(stairs)} stair(s) found from their treads.")
 
+    # Wet rooms from their fixtures (toilet bowls, basins, bathtubs).
+    from app.cv.fixtures import detect_fixtures, label_wet_rooms
+    wet = label_wet_rooms(rooms, detect_fixtures(ink, ppm * factor),
+                          lambda x, y: to_plan(x / factor, y / factor))
+    if wet:
+        warnings.append("Rooms named from their fixtures: " + ", ".join(
+            f"{rid} = {name}" for rid, name in wet.items()) + ".")
+
     xs = [p.x for wall in walls for p in (wall.start, wall.end)]
     ys = [p.y for wall in walls for p in (wall.start, wall.end)]
     for room in rooms:

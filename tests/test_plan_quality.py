@@ -486,3 +486,57 @@ def test_brick_chimney_is_not_a_stair(tmp_path):
     fp = raster.parse_raster(path, pixels_per_meter=50.0)
     assert len(fp.stairs) == 1, fp.stairs
     assert min(p.x for p in fp.stairs[0].polygon) > 9.5  # the real stair, x = 10-11 m
+
+
+def _wet_room_sheet(path, ppm=50):
+    """Living room (round table, 0.9 m), bedroom (bed), bathroom (tub + basin)
+    and WC (toilet bowl). 12 x 6 m."""
+    import cv2
+    import numpy as np
+
+    m = lambda v: int(round(v * ppm))  # noqa: E731
+    W, H, pad = 12, 6, 1
+    img = np.full((m(H + 2 * pad), m(W + 2 * pad)), 255, np.uint8)
+    X = lambda v: m(v + pad)  # noqa: E731
+    Y = lambda v: m(H - v + pad)  # noqa: E731 (y-up)
+    t = 10
+    cv2.rectangle(img, (X(0), Y(6)), (X(12), Y(0)), 0, t)
+    cv2.line(img, (X(6), Y(6)), (X(6), Y(0)), 0, t)        # living | rest
+    cv2.line(img, (X(6), Y(3)), (X(12), Y(3)), 0, t)       # bedroom above, wet rooms below
+    cv2.line(img, (X(9.5), Y(3)), (X(9.5), Y(0)), 0, t)    # bathroom | WC
+    cv2.circle(img, (X(3), Y(3)), m(0.45), 0, 2)          # round dining table, 0.9 m
+    cv2.rectangle(img, (X(7), Y(5.5)), (X(9), Y(4.6)), 0, 2)        # bed 2.0 x 0.9
+    # Bathroom (x 6-9.5, y 0-3): tub along the bottom wall, basin by the door.
+    tub = (X(6.4), Y(1.15), X(8.1), Y(0.4))
+    cv2.rectangle(img, tub[:2], tub[2:], 0, 2)
+    inner = np.zeros_like(img)
+    cv2.rectangle(inner, (tub[0] + 6, tub[1] + 6), (tub[2] - 6, tub[3] - 6), 255, -1)
+    inner = cv2.morphologyEx(inner, cv2.MORPH_OPEN,
+                             cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
+    edge = cv2.morphologyEx(inner, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    img[edge > 0] = 0                                            # rounded inner tub line
+    cv2.circle(img, (X(8.8), Y(2.4)), m(0.2), 0, 2)             # basin 0.4 m
+    # WC (x 9.5-12, y 0-1.4): a wall at y=1.4 keeps it under 3 m².
+    cv2.line(img, (X(9.5), Y(1.4)), (X(12), Y(1.4)), 0, t)
+    cv2.ellipse(img, (X(10.7), Y(0.55)), (m(0.18), m(0.24)), 0, 0, 360, 0, 2)  # toilet bowl
+    cv2.imwrite(str(path), img)
+
+
+def test_wet_rooms_named_from_fixtures(tmp_path):
+    from app.cv import raster
+
+    path = tmp_path / "wet.png"
+    _wet_room_sheet(path)
+    fp = raster.parse_raster(path, pixels_per_meter=50.0)
+
+    def room_at(x, y):
+        from shapely.geometry import Point as SP, Polygon
+        for r in fp.rooms:
+            if Polygon([(p.x, p.y) for p in r.polygon]).contains(SP(x + 1, y + 1)):
+                return r
+        raise AssertionError(f"no room at {x},{y}")
+
+    assert room_at(7.5, 1.5).label == "Bathroom"   # bathtub
+    assert room_at(10.7, 0.7).label == "WC"        # toilet bowl in a small room
+    assert room_at(3, 1).label is None             # living room: a round table is no toilet
+    assert room_at(8, 5).label is None             # bedroom: a bed is no bathtub

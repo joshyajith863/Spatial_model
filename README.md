@@ -185,6 +185,12 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   are ignored. 3-tread flights are not reported (a box with a centre line looks the same),
   so on coarse scans short flights are missed. Stairs are drawn in the 2D view only; the 3D
   model and route queries do not use them yet.
+- **Wet rooms from fixtures (raster).** Unlabelled rooms up to 9 m² holding a toilet- or
+  basin-sized round outline (0.25-0.55 m) are named *WC* (<= 3 m²) or *Bathroom*; rooms up to
+  12 m² with a bathtub-shaped outline are *Bathroom*. Round sauna stoves and similar shapes
+  can be read as fixtures, and on coarse scans (a toilet under ~8 px) nothing is found. OCR
+  labels, when run, win; the Finnish wet-room abbreviations (KH, KYLPYH, PESUH, KHH, PKH,
+  VAATEH) are now expanded too.
 - **Outside structure is removed.** On raster plans, walls are trimmed to the stretches that
   face a room, and doors/windows more than ~0.6 m from every room are dropped (terrace edges,
   canopy beams, site lines). Needs at least 2 rooms; with fewer, nothing is touched. A room

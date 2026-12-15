@@ -1056,6 +1056,13 @@ def parse_raster(
     if stairs:
         warnings.append(f"{len(stairs)} stair(s) found from their treads.")
 
+    # Wet rooms from their fixtures (toilet bowls, basins, bathtubs).
+    from app.cv.fixtures import detect_fixtures, label_wet_rooms
+    wet = label_wet_rooms(rooms, detect_fixtures(ink, ppm_canon), to_plan)
+    if wet:
+        warnings.append("Rooms named from their fixtures: " + ", ".join(
+            f"{rid} = {name}" for rid, name in wet.items()) + ".")
+
     xs = [p.x for w_ in walls for p in (w_.start, w_.end)]
     ys = [p.y for w_ in walls for p in (w_.start, w_.end)]
     for room in rooms:
