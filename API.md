@@ -39,6 +39,9 @@ the mesh uses `wall_thickness_m`.
 | `polygon` | `Point[]` | exterior ring, counter-clockwise, no repeated closing point |
 | `area_m2` | float | polygon area in m² |
 | `inferred` | bool | true if derived from wall loops rather than a dedicated rooms layer |
+| `label_source` | string \| null | where the name came from: `human`, `drawing` (DXF text), `ocr`, `fixtures`, `llm`, `rules`. Automatic passes never overwrite `human` |
+| `label_confidence` | float \| null | for automatic names |
+| `label_reason` | string \| null | why an automatic pass chose it, e.g. `"a bathtub drawn in a 6.2 m² room"` |
 
 ### `Opening`
 A door or window: the segment across the gap in a wall (metres, y-up). Produced by the
@@ -50,6 +53,7 @@ YOLO engine; empty for DXF and the OpenCV engine.
 | `width_m` | float | segment length, i.e. the clear opening width |
 | `wall_index` | int \| null | index into `walls` when the opening is close to a detected wall |
 | `confidence` | float | model score (1.0 for non-ML parsers) |
+| `verified` | bool | a person confirmed or corrected it |
 
 ### `NormalizedFloorplan`
 The single intermediate representation every parser converges to.
@@ -61,7 +65,10 @@ The single intermediate representation every parser converges to.
 | `walls` | `Wall[]` | |
 | `rooms` | `Room[]` | may be empty (rooms not yet inferred — see Phase 3) |
 | `openings` | `Opening[]` | doors/windows from every parser (DXF names/arcs, OpenCV wall gaps, YOLO masks) |
-| `stairs` | `Stair[]` | raster plans: `polygon` (footprint, m), `treads`, `tread_depth_m`, `width_m`, `room_id`, `confidence` |
+| `stairs` | `Stair[]` | raster plans: `polygon` (footprint, m), `treads`, `tread_depth_m`, `width_m`, `room_id`, `confidence`, `verified` |
+| `fixtures` | `Fixture[]` | raster plans: `kind` (`round` = toilet/basin, `bathtub`), `center`, `size_m`, `room_id` |
+| `assumptions` | `Assumption[]` | latest review: `target`, `claim`, `reason`, `confidence`, `source` (`llm`/`rules`), `op` (the edit it implies), `applied` |
+| `corrections` | `Correction[]` | what people said, in order: `text`, `ops`, `interpreted_by` (`llm`/`rules`/`structured`), `notes` |
 | `pixels_per_meter` | float \| null | raster only: the px/m the image was measured at (drives `/calibrate`); null for DXF/sample |
 | `exits` | `string[]` | room ids the user marked as building exits (via `PATCH`); egress prefers them over the leaf-room guess |
 | `warnings` | `string[]` | parser caveats |
@@ -244,6 +251,59 @@ ids/indexes are validated **before** anything is applied, so a bad edit cannot h
   `Manual edits: …` line.
 - **Errors:** **404** unknown id · **409** no parsed floorplan · **422** unknown room id,
   opening index out of range, or an exit naming a deleted/unknown room.
+
+### Edit ops
+Every change below goes through the same ops (`app/edits.py`). Opening and stair numbers are
+indexes into `floorplan.openings` / `floorplan.stairs` as they were before the batch. A batch is
+all-or-nothing. Rooms can be referred to by id (`room_3`), number (`3`), or label, typos included.
+```json
+{"op":"set_label","room":"room_3","label":"Sauna"}
+{"op":"merge_rooms","rooms":["room_1","room_3"],"label":"Bathroom"}
+{"op":"delete_room","room":"room_7"}
+{"op":"set_opening_kind","opening":4,"kind":"door"}
+{"op":"delete_opening","opening":4}
+{"op":"delete_stair","stair":0}
+{"op":"confirm_stair","stair":0}
+{"op":"mark_exit","room":"room_2","exit":true}
+```
+`merge_rooms` unions the polygons, bridging the wall between them; it refuses rooms that do not
+touch. Its area is the sum of the rooms' floor areas, and stairs, fixtures and exits follow the
+surviving id. Automatic sources (LLM, rules) may only `set_label`, and only on rooms no person named.
+
+### `POST /api/blueprints/{blueprint_id}/corrections`
+A correction in plain words. With `USE_LLM=1` the local model maps it to ops against a measured
+description of the plan; invalid or inapplicable ops are dropped with a note. Without the LLM,
+or when its answer is unusable, rules read it.
+- **Input:** `{"text": "rooms 1, 3 and 4 are one bathroom; the stair in the WC is a bench", "dry_run": false}`.
+  The text `"undo"` is the same as `POST /undo`.
+- **Output (200):** `BlueprintSummary` plus `understood` (the ops in words), `changes`, `notes`
+  (e.g. "room_3 is 1.2 m², small for a Bedroom"), `interpreted_by`, `applied`, `can_undo`.
+  The correction is appended to `floorplan.corrections`, and a confirmed graph is rebuilt.
+- **Errors:** **404** · **409** no floorplan · **422** not understood (the detail gives examples)
+  or an op that cannot apply (unknown room, rooms not adjacent, ...).
+
+### `POST /api/blueprints/{blueprint_id}/edits`
+Structured ops, or accept review suggestions: `{"ops": [...], "accept": [2, 5]}`. `accept` takes
+positions in `floorplan.assumptions`. Same output as `/corrections`.
+
+### `POST /api/blueprints/{blueprint_id}/undo`
+Reverts the last correction, edit, `PATCH` or review (up to 30 steps). **409** when there is
+nothing to undo.
+
+### `POST /api/blueprints/{blueprint_id}/review`
+Assumptions the geometry cannot make: room types, and doubtful detections.
+- **Input (optional):** `{"apply": true, "min_confidence": 0.6}`.
+- **Behaviour:** the LLM (or, without one, rules) returns room types with a confidence and a
+  reason, plus issues (`stair 0` → delete, `opening 4` → door, ...). With `apply`, room types at or
+  above `min_confidence` name rooms that have no name or only an automatic one. Issues are only
+  suggestions, accepted with `/edits {"accept": [i]}`.
+- **Output (200):** `BlueprintSummary` plus `source` (`llm`/`rules`), `applied`, `suggestions`, `notes`.
+  Upload runs this review automatically when an LLM is configured (`?review=auto`, the default);
+  `?review=on` also runs the rules review, `off` skips it.
+
+### `GET /api/llm/status`
+`{"enabled", "model", "url", "reachable", "model_available", "last_error"}`. Configure the LLM with
+`USE_LLM=1`, `OLLAMA_URL` (or `OLLAMA_HOST`), `OLLAMA_MODEL` (default `llama3.2`) and `OLLAMA_TIMEOUT`.
 
 ### `POST /api/blueprints/ocr`
 Stage 3 of the CV pipeline: OCR a **raster** blueprint for room labels and dimension strings.

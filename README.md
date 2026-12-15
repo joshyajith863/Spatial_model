@@ -89,6 +89,40 @@ Printed dimensions are supported too: `POST .../calibrate` accepts the text itse
 `GET /api/blueprints/{id}/dimensions` lists the dimension strings OCR found so you can pick
 the one next to your two clicks.
 
+## Corrections and the LLM
+
+Geometry stays deterministic: walls, rooms, areas, doors, stairs and every number come from the
+parsers and Shapely. A local LLM (Ollama) is used only for the calls rules cannot make, and
+people can correct anything in plain words. Both go through one set of edit ops
+(`app/edits.py`), so every change is validated, recorded, and can be undone.
+
+- **Correct it in words** (`POST /api/blueprints/{id}/corrections`, the *Correct it* box in the
+  web app): "room 3 is the sauna", "rooms 1, 3 and 4 are one bathroom", "the stair in the WC is
+  a bench", "the window between the kitchen and the hall is a door", "delete room 7", "the hall
+  is the exit". The LLM maps the sentence onto the plan's real ids; without it, rules do.
+  Typos and loose names are tolerated ("bedrom", "the toilet", "3"). The reply says what was
+  understood, and *Undo* reverts it.
+- **AI review** (`POST /api/blueprints/{id}/review`): the LLM reads a measured description of
+  the plan (areas, sizes, doors, windows, which rooms connect, fixtures, stairs, earlier
+  corrections) and assumes room types, with a confidence and a reason. It also flags doubtful
+  detections (a "stair" in a sauna, a "window" between two rooms). Names are applied on their
+  own only to rooms nobody named, above 60% confidence, and are drawn with a "?" until a person
+  confirms. Doubts about structure are never applied on their own: each one has an *Accept*
+  button. Without an LLM, simple rules make low-confidence suggestions instead.
+- **A person always wins.** Each room records where its name came from (`label_source`:
+  human, drawing, OCR, fixtures, LLM, rules). OCR, fixtures and the review never overwrite a
+  name a person gave. A name that looks unlikely (a 1 m² "Bedroom") is kept, with a note.
+
+Configure it with environment variables before starting the server:
+
+```bash
+USE_LLM=1 OLLAMA_URL=http://localhost:11434 OLLAMA_MODEL=llama3.2 uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+`OLLAMA_HOST` works too, and so does a full `/api/generate` URL. `OLLAMA_TIMEOUT` (seconds,
+default 60) sets the timeout. `GET /api/llm/status` shows whether the server is reachable and
+the model is pulled. Any LLM failure falls back to rules; the app never stops working without one.
+
 ## Academic Foundations
 
 - **Perception** — *CubiCasa5K* (Kalervo et al., 2021)
@@ -171,9 +205,9 @@ windows) with an OpenCV fallback. Contributions and issue reports welcome.
   raises a warning, but there is no automatic unit inference. Raster plans have real two-point
   calibration (`/static/calibrate.html`), and without it fall back to a wall-thickness estimate
   flagged in `warnings`.
-- **Query translation is regex-only by default.** `POST /api/query/` works end-to-end, but
-  the Ollama path (`USE_LLM=1`) is untested on this machine and room matching has no fuzzy
-  fallback yet — Phase 6 in `WORKPLAN.md`.
+- **Query translation is regex-only by default.** `POST /api/query/` works end-to-end; with
+  `USE_LLM=1` it goes through the shared Ollama client (see *Corrections and the LLM*), which
+  is tested against a stand-in server, not a real model on this machine.
 - **Model domain.** The YOLO checkpoint was trained on CubiCasa5K; plans unlike that dataset
   (hand sketches, heavy hatching) score worse than the OpenCV path — use `?engine=opencv`.
   Other YOLO-seg checkpoints work too: classes are matched by name (`wall`; `*door` → door;

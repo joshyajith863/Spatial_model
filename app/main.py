@@ -67,6 +67,14 @@ async def swagger_ui_oauth2_redirect():
     return get_swagger_ui_oauth2_redirect_html()
 
 
+@app.get("/api/llm/status", tags=["llm"])
+def llm_status():
+    """Is the local LLM (Ollama) on, reachable, and is its model pulled?"""
+    from app.llm import client
+
+    return client.status()
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}

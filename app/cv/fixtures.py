@@ -134,6 +134,33 @@ def label_wet_rooms(rooms, fixtures: list[Fixture], to_plan) -> dict[str, str]:
             counts[base] += 1
             label = f"{base} {counts[base]}"
         room.label = label
+        room.label_source = "fixtures"
+        room.label_confidence = 0.75 if base == "Bathroom" and "bathtub" in kinds else 0.65
+        found = " and ".join(sorted(
+            {"round": "a toilet/basin", "bathtub": "a bathtub"}[k] for k in kinds))
+        room.label_reason = f"{found} drawn in a {room.area_m2:.1f} m² room"
         taken.add(label)
         named[room.id] = label
     return named
+
+
+def fixtures_to_plan(fixtures: list[Fixture], to_plan, rooms):
+    """The fixtures in plan metres, each tagged with the room holding it."""
+    from shapely.geometry import Point as ShapelyPoint, Polygon
+
+    from app.models import Fixture as PlanFixture, Point
+
+    shapes = []
+    for room in rooms:
+        if len(room.polygon) < 3:
+            continue
+        poly = Polygon([(p.x, p.y) for p in room.polygon])
+        shapes.append((room.id, poly if poly.is_valid else poly.buffer(0)))
+    out = []
+    for fixture in fixtures:
+        x, y = to_plan(fixture.x, fixture.y)
+        here = ShapelyPoint(x, y)
+        room_id = next((rid for rid, poly in shapes if poly.contains(here)), None)
+        out.append(PlanFixture(kind=fixture.kind, center=Point(x=round(x, 3), y=round(y, 3)),
+                               size_m=fixture.size_m, room_id=room_id))
+    return out

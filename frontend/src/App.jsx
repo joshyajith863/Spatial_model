@@ -1,5 +1,8 @@
-import { useRef, useState } from "react";
-import { ask, confirmBlueprint, getFloorplan, glbUrl, uploadBlueprint } from "./api.js";
+import { useEffect, useRef, useState } from "react";
+import {
+  acceptAssumptions, ask, confirmBlueprint, correct, getFloorplan, glbUrl,
+  llmStatus, review, undo, uploadBlueprint,
+} from "./api.js";
 import PlanView from "./PlanView.jsx";
 
 const ACCEPT = ".dxf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
@@ -99,6 +102,15 @@ export default function App() {
         </form>
 
         {blueprint && <Summary blueprint={blueprint} onReload={onReload} />}
+        {blueprint && (
+          <FixPanel
+            blueprint={blueprint}
+            onChange={(floorplan) => {
+              setBlueprint((b) => ({ ...b, floorplan, route: [] }));
+              setGlbVersion((v) => v + 1);
+            }}
+          />
+        )}
         {blueprint && (
           <AskPanel
             blueprint={blueprint}
@@ -218,6 +230,139 @@ function Stat({ label, value, className = "" }) {
   );
 }
 
+function FixPanel({ blueprint, onChange }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [reply, setReply] = useState(null); // { understood, notes, by } or { review, notes }
+  const [status, setStatus] = useState(null);
+  const fp = blueprint.floorplan;
+  const assumptions = fp.assumptions || [];
+
+  useEffect(() => {
+    llmStatus().then(setStatus).catch(() => setStatus(null));
+  }, []);
+
+  async function act(kind, fn) {
+    setBusy(kind);
+    setError("");
+    try {
+      const result = await fn();
+      onChange(result.floorplan);
+      return result;
+    } catch (e) {
+      setError(e.message);
+      return null;
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (!text.trim()) return;
+    const result = await act("fix", () => correct(blueprint.id, text));
+    if (result) {
+      setReply({ understood: result.understood, notes: result.notes, by: result.interpreted_by });
+      setText("");
+    }
+  }
+
+  async function runReview() {
+    const result = await act("review", () => review(blueprint.id));
+    if (result) setReply({ review: result, notes: result.notes });
+  }
+
+  const unnamed = fp.rooms.find((r) => !r.label);
+  const examples = [
+    unnamed ? `${unnamed.id} is the sauna` : null,
+    fp.rooms.length >= 2 ? `${fp.rooms[0].id} and ${fp.rooms[1].id} are one room` : null,
+    fp.stairs?.length ? "stair 0 is a chimney" : null,
+    fp.openings.length ? "opening 0 is a door" : null,
+  ].filter(Boolean);
+
+  const llmOn = status?.enabled && status?.reachable;
+  return (
+    <form className="card" onSubmit={submit}>
+      <h2>3 · Correct it</h2>
+      <p className="fix-status">
+        <i className={`dot ${llmOn ? "dot--on" : status?.enabled ? "dot--off" : ""}`} />
+        {llmOn
+          ? <>LLM <b>{status.model}</b> reads your corrections and reviews the plan.</>
+          : status?.enabled
+            ? <>LLM is on but not reachable at {status.url}; plain rules are used.</>
+            : <>No LLM configured (USE_LLM=1); plain rules read your corrections.</>}
+      </p>
+      <textarea
+        className="fix-input"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) submit(e); }}
+        placeholder="Tell it what is wrong, e.g. room 3 is the sauna; the stair in the WC is a bench"
+      />
+      <div className="row">
+        <button type="submit" className="primary" disabled={!!busy || !text.trim()}>
+          {busy === "fix" ? "Applying…" : "Apply"}
+        </button>
+        <button type="button" disabled={!!busy} onClick={runReview}
+                title="Let the LLM (or rules) name rooms and flag doubtful detections">
+          {busy === "review" ? "Reviewing…" : "AI review"}
+        </button>
+        <button type="button" disabled={!!busy || !(fp.corrections?.length || assumptions.length)}
+                onClick={() => act("undo", () => undo(blueprint.id)).then((r) => r && setReply(null))}>
+          Undo
+        </button>
+      </div>
+      {examples.length > 0 && !reply && (
+        <div className="chips">
+          {examples.map((q) => (
+            <button type="button" key={q} className="chip" onClick={() => setText(q)}>{q}</button>
+          ))}
+        </div>
+      )}
+      {error && <p className="error">{error}</p>}
+      {reply?.understood && (
+        <>
+          <p className="source">Understood ({reply.by === "llm" ? "LLM" : reply.by}):</p>
+          <ul className="understood">{reply.understood.map((u, i) => <li key={i}>{u}</li>)}</ul>
+        </>
+      )}
+      {reply?.review && (
+        <p className="source">
+          Review by {reply.review.source === "llm" ? "the LLM" : "rules"}: {reply.review.applied} room
+          name{reply.review.applied === 1 ? "" : "s"} assumed, {reply.review.suggestions} to check.
+        </p>
+      )}
+      {reply?.notes?.length > 0 && (
+        <ul className="notes">{reply.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+      )}
+      {assumptions.length > 0 && (
+        <ul className="assumptions">
+          {assumptions.map((a, i) => (
+            <li key={i}>
+              <span className="what">
+                <b>{a.target}</b>: {a.claim}
+                {a.reason && <span className="why">{a.reason}</span>}
+              </span>
+              <span className="pill" title={`${a.source}, confidence ${a.confidence}`}>
+                {Math.round(a.confidence * 100)}%
+              </span>
+              {a.applied
+                ? <span className="pill pill--applied">assumed</span>
+                : a.op && (
+                  <button type="button" disabled={!!busy}
+                          onClick={() => act("accept", () => acceptAssumptions(blueprint.id, [i]))}>
+                    Accept
+                  </button>
+                )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </form>
+  );
+}
+
 function AskPanel({ blueprint, onConfirmed, onResult }) {
   const [text, setText] = useState("");
   const [answer, setAnswer] = useState(null);
@@ -254,7 +399,7 @@ function AskPanel({ blueprint, onConfirmed, onResult }) {
 
   return (
     <form className="card" onSubmit={(e) => { e.preventDefault(); run(text); }}>
-      <h2>3 · Ask about it</h2>
+      <h2>4 · Ask about it</h2>
       <div className="row">
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="path from kitchen to bedroom" />
         <button type="submit" className="primary" disabled={busy || !text.trim()}>Ask</button>
@@ -318,13 +463,48 @@ function Details({ floorplan }) {
       )}
       <h3>Rooms</h3>
       <table>
-        <thead><tr><th>Id</th><th>Name</th><th>Area</th></tr></thead>
+        <thead><tr><th>Id</th><th>Name</th><th>Area</th><th>Name from</th></tr></thead>
         <tbody>
           {floorplan.rooms.map((r) => (
-            <tr key={r.id}><td>{r.id}</td><td>{r.label || "—"}</td><td>{r.area_m2.toFixed(2)} m²</td></tr>
+            <tr key={r.id}>
+              <td>{r.id}</td>
+              <td>{r.label || "—"}</td>
+              <td>{r.area_m2.toFixed(2)} m²</td>
+              <td title={r.label_reason || ""}>
+                {r.label_source || "—"}
+                {r.label_confidence != null && r.label_source !== "human"
+                  ? ` (${Math.round(r.label_confidence * 100)}%)` : ""}
+              </td>
+            </tr>
           ))}
         </tbody>
       </table>
+      {(floorplan.stairs || []).length > 0 && (
+        <>
+          <h3>Stairs</h3>
+          <table>
+            <thead><tr><th>#</th><th>Room</th><th>Treads</th><th>Width</th><th>Checked</th></tr></thead>
+            <tbody>
+              {floorplan.stairs.map((st, i) => (
+                <tr key={i}>
+                  <td>{i}</td><td>{st.room_id || "—"}</td><td>{st.treads}</td>
+                  <td>{st.width_m.toFixed(2)} m</td><td>{st.verified ? "yes" : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {(floorplan.corrections || []).length > 0 && (
+        <>
+          <h3>Your corrections</h3>
+          <ul className="warnings">
+            {floorplan.corrections.map((c, i) => (
+              <li key={i}>“{c.text}” <span className="hint">({c.interpreted_by})</span></li>
+            ))}
+          </ul>
+        </>
+      )}
       <h3>Notes from the parser</h3>
       <ul className="warnings">
         {floorplan.warnings.map((w, i) => <li key={i}>{w}</li>)}

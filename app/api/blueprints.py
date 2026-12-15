@@ -21,7 +21,11 @@ from app.cv.pipeline import read_text
 from app.cv.raster import load_raster, parse_raster
 from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
 from app.cv.yolo_floorplan import parse_raster_yolo, yolo_available
-from app.models import NormalizedFloorplan, Point
+from app.edits import EditError, apply_ops, describe_op, parse_ops
+from app.llm import client as llm
+from app.llm.corrections import interpret
+from app.llm.review import assumption_ops, review_plan
+from app.models import Correction, NormalizedFloorplan, Point
 from app.parsers.dxf_parser import parse_dxf
 from app.skg import store
 from app.skg.from_floorplan import build_skg
@@ -106,6 +110,12 @@ async def upload_blueprint(
         description="DXF only: override the drawing units when $INSUNITS is missing "
                     "or wrong. Omit to trust the file.",
     ),
+    review: Literal["auto", "on", "off"] = Query(
+        "auto",
+        description="Let the LLM review the plan (room types, doubtful detections). "
+                    "'auto' runs it when an LLM is configured (USE_LLM=1); 'on' also "
+                    "runs the rule-based review without one. See POST /{id}/review.",
+    ),
 ):
     blueprint_id = str(uuid.uuid4())
     # Never trust the client filename for paths: keep basename only so a name
@@ -148,6 +158,16 @@ async def upload_blueprint(
                 )
             except Exception as exc:  # noqa: BLE001 - labels must not fail the upload
                 floorplan.warnings.append(f"Room labels skipped: {exc}")
+
+    if review == "on" or (review == "auto" and llm.enabled()):
+        try:
+            source, found, _notes = review_plan(floorplan)
+            applied = sum(1 for a in found if a.applied)
+            floorplan.warnings.append(
+                f"Review ({source}): {applied} room name(s) assumed, "
+                f"{len(found) - applied} suggestion(s) to check.")
+        except Exception as exc:  # noqa: BLE001 - a review must not fail the upload
+            floorplan.warnings.append(f"Review skipped: {exc}")
 
     BLUEPRINTS[blueprint_id] = {
         "filename": file.filename,
@@ -453,12 +473,17 @@ def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
                 detail=f"Unknown exit room id(s) {unknown_exits}; known: {sorted(remaining)}",
             )
 
+    _snapshot(bp)
     renamed = 0
     for edit in edits.rooms:
         if edit.delete:
             continue
         if edit.label is not None:
-            rooms_by_id[edit.id].label = edit.label.strip() or None
+            room = rooms_by_id[edit.id]
+            room.label = edit.label.strip() or None
+            room.label_source = "human" if room.label else None
+            room.label_confidence = 1.0 if room.label else None
+            room.label_reason = "set by a person" if room.label else None
             renamed += 1
 
     if deleted:
@@ -488,6 +513,194 @@ def edit_blueprint(blueprint_id: str, edits: BlueprintEdits):
     return BlueprintSummary(
         id=blueprint_id, filename=bp["filename"], status=bp["status"],
         floorplan=floorplan,
+    )
+
+
+# --- Organic corrections: people and the LLM ---------------------------------
+HISTORY_LIMIT = 30
+
+
+def _snapshot(bp: dict) -> None:
+    """Keep the plan as it was, so any edit (a person's or the LLM's) can be undone."""
+    history = bp.setdefault("history", [])
+    history.append(bp["floorplan"].model_copy(deep=True))
+    del history[:-HISTORY_LIMIT]
+
+
+def _draft(blueprint_id: str) -> tuple[dict, NormalizedFloorplan]:
+    bp = BLUEPRINTS.get(blueprint_id)
+    if not bp:
+        raise HTTPException(status_code=404, detail="Blueprint not found")
+    floorplan = bp.get("floorplan")
+    if floorplan is None:
+        raise HTTPException(status_code=409, detail="Blueprint has no parsed floorplan")
+    return bp, floorplan
+
+
+def _refresh_graph(blueprint_id: str, bp: dict) -> None:
+    if bp.get("graph") is not None:
+        bp["graph"] = build_skg(bp["floorplan"])
+        store.save(blueprint_id, bp["graph"])
+
+
+def _prune_assumptions(floorplan: NormalizedFloorplan, ops: list) -> None:
+    """Drop suggestions a person has overtaken: names for rooms they named,
+    and, after a structural edit, anything that points at old numbers."""
+    rooms = {room.id: room for room in floorplan.rooms}
+    structural = any(op.op != "set_label" for op in ops)
+    keep = []
+    for a in floorplan.assumptions:
+        op = a.op or {}
+        if op.get("op") == "set_label":
+            room = rooms.get(op.get("room"))
+            if room is None or (room.label_source == "human" and not a.applied):
+                continue
+        elif structural and not (a.op is None and a.target in rooms):
+            continue
+        keep.append(a)
+    floorplan.assumptions = keep
+
+
+class CorrectionRequest(BaseModel):
+    text: str
+    dry_run: bool = False  # only show what would change
+
+
+class EditOpsRequest(BaseModel):
+    ops: list[dict] = []
+    accept: list[int] = []  # positions in floorplan.assumptions to accept
+
+
+class CorrectionResponse(BlueprintSummary):
+    understood: list[str]     # the ops in words, so a misread is visible
+    changes: list[str]
+    notes: list[str]
+    interpreted_by: str
+    applied: bool
+    can_undo: bool
+
+
+def _apply_and_record(blueprint_id: str, bp: dict, floorplan: NormalizedFloorplan,
+                      ops: list, text: str, by: str, notes: list[str],
+                      dry_run: bool = False) -> CorrectionResponse:
+    target = floorplan.model_copy(deep=True) if dry_run else floorplan
+    if not dry_run:
+        _snapshot(bp)
+    try:
+        result = apply_ops(target, ops, source="human")
+    except EditError as exc:
+        if not dry_run:
+            bp["history"].pop()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not dry_run:
+        floorplan.corrections.append(Correction(
+            text=text, ops=[op.model_dump(exclude_none=True) for op in ops],
+            interpreted_by=by, notes=[*notes, *result.notes]))
+        _prune_assumptions(floorplan, ops)
+        if result.messages:
+            floorplan.warnings.append(f"Correction ({by}): " + "; ".join(result.messages) + ".")
+        _refresh_graph(blueprint_id, bp)
+    return CorrectionResponse(
+        id=blueprint_id, filename=bp["filename"], status=bp["status"],
+        floorplan=target, understood=[describe_op(op) for op in ops],
+        changes=result.messages, notes=[*notes, *result.notes],
+        interpreted_by=by, applied=not dry_run,
+        can_undo=bool(bp.get("history")),
+    )
+
+
+@router.post("/{blueprint_id}/corrections", response_model=CorrectionResponse)
+def correct_blueprint(blueprint_id: str, body: CorrectionRequest):
+    """Fix the plan in plain words: "room 3 is the sauna", "rooms 1, 3 and 4
+    are one bathroom", "the stair in the living room is a fireplace",
+    "opening 12 is a door", "delete room 7", "the hall is the exit".
+
+    The LLM (USE_LLM=1) reads the sentence against the plan; without it,
+    rules do. The answer says what was understood, and POST /{id}/undo
+    reverts it. Names a person gives are never overwritten by OCR, fixtures
+    or the LLM review.
+    """
+    bp, floorplan = _draft(blueprint_id)
+    if body.text.strip().lower() in {"undo", "undo that", "revert", "go back"}:
+        return undo_blueprint(blueprint_id)
+    try:
+        reading = interpret(body.text, floorplan)
+    except EditError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _apply_and_record(blueprint_id, bp, floorplan, reading.ops, body.text,
+                             reading.by, reading.notes, dry_run=body.dry_run)
+
+
+@router.post("/{blueprint_id}/edits", response_model=CorrectionResponse)
+def edit_ops(blueprint_id: str, body: EditOpsRequest):
+    """Apply structured ops (see app/edits.py), or accept review suggestions by
+    their position in `floorplan.assumptions`."""
+    bp, floorplan = _draft(blueprint_id)
+    try:
+        ops = parse_ops(body.ops) + assumption_ops(floorplan.assumptions, body.accept)
+    except Exception as exc:  # noqa: BLE001 - pydantic errors as 422
+        raise HTTPException(status_code=422, detail=f"Bad op: {exc}") from exc
+    if not ops:
+        raise HTTPException(status_code=422, detail="No ops given.")
+    accepted = [floorplan.assumptions[i] for i in body.accept
+                if 0 <= i < len(floorplan.assumptions)]
+    text = "; ".join(describe_op(op) for op in ops)
+    if accepted:
+        text = "accepted: " + text
+    return _apply_and_record(blueprint_id, bp, floorplan, ops, text, "structured", [])
+
+
+@router.post("/{blueprint_id}/undo", response_model=CorrectionResponse)
+def undo_blueprint(blueprint_id: str):
+    """Revert the last correction, edit or review."""
+    bp, _ = _draft(blueprint_id)
+    history = bp.get("history") or []
+    if not history:
+        raise HTTPException(status_code=409, detail="Nothing to undo.")
+    bp["floorplan"] = history.pop()
+    _refresh_graph(blueprint_id, bp)
+    return CorrectionResponse(
+        id=blueprint_id, filename=bp["filename"], status=bp["status"],
+        floorplan=bp["floorplan"], understood=["undo"], changes=["reverted the last change"],
+        notes=[], interpreted_by="structured", applied=True, can_undo=bool(history),
+    )
+
+
+class ReviewRequest(BaseModel):
+    apply: bool = True           # name unnamed rooms on their own when confident
+    min_confidence: float = 0.6
+
+
+class ReviewResponse(BlueprintSummary):
+    source: str                  # "llm" or "rules"
+    applied: int
+    suggestions: int
+    notes: list[str]
+
+
+@router.post("/{blueprint_id}/review", response_model=ReviewResponse)
+def review_blueprint(blueprint_id: str, body: ReviewRequest | None = None):
+    """Let the LLM (or, without one, simple rules) make the calls geometry
+    cannot: what each room is, and which stairs/doors/windows look wrong.
+
+    Room names are applied only to rooms nobody named; doubts about
+    detections stay as suggestions (`floorplan.assumptions`) that a person
+    accepts with POST /{id}/edits {"accept": [i]}.
+    """
+    body = body or ReviewRequest()
+    bp, floorplan = _draft(blueprint_id)
+    _snapshot(bp)
+    source, found, notes = review_plan(floorplan, apply=body.apply,
+                                       min_confidence=body.min_confidence)
+    applied = sum(1 for a in found if a.applied)
+    if applied:
+        named = ", ".join(f"{a.target} = {a.claim}" for a in found if a.applied)
+        floorplan.warnings.append(f"Review ({source}) assumed: {named}.")
+    _refresh_graph(blueprint_id, bp)
+    return ReviewResponse(
+        id=blueprint_id, filename=bp["filename"], status=bp["status"],
+        floorplan=floorplan, source=source, applied=applied,
+        suggestions=len(found) - applied, notes=notes,
     )
 
 

@@ -57,3 +57,33 @@ export function ask(id, text) {
 export function glbUrl(id) {
   return `/api/blueprints/${id}/glb`;
 }
+
+function postJson(url, body) {
+  return request(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+// Plain-language fix: "room 3 is the sauna", "rooms 1 and 2 are one bathroom".
+export function correct(id, text) {
+  return postJson(`/api/blueprints/${id}/corrections`, { text });
+}
+
+// Accept review suggestions by their position in floorplan.assumptions.
+export function acceptAssumptions(id, accept) {
+  return postJson(`/api/blueprints/${id}/edits`, { accept });
+}
+
+export function undo(id) {
+  return postJson(`/api/blueprints/${id}/undo`);
+}
+
+export function review(id) {
+  return postJson(`/api/blueprints/${id}/review`, { apply: true });
+}
+
+export function llmStatus() {
+  return request("/api/llm/status");
+}

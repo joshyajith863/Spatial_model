@@ -9,6 +9,18 @@ const DEFAULT_WALL_M = 0.15;
 
 // Tread lines of a stair footprint: parallel to the side as long as the stair
 // is wide, evenly spaced along the other side.
+// Names a machine guessed (LLM or rules) are shown with a "?" until a person confirms.
+const assumed = (room) => room.label && (room.label_source === "llm" || room.label_source === "rules");
+
+function roomTitle(room) {
+  const from = {
+    human: "named by you", drawing: "from the drawing", ocr: "read from the drawing",
+    fixtures: "from its fixtures", llm: "assumed by the LLM", rules: "assumed by rules",
+  }[room.label_source];
+  const parts = [room.id, room.label, from, room.label_reason].filter(Boolean);
+  return parts.join(" · ");
+}
+
 function treadLines(stair) {
   const [a, b, c, d] = stair.polygon;
   const len = (p, q) => Math.hypot(q.x - p.x, q.y - p.y);
@@ -73,7 +85,7 @@ export default function PlanView({ floorplan, highlight = [] }) {
           ))}
           {(floorplan.stairs || []).map((st, i) => (
             <g key={`stair-${i}`} className="stair">
-              <title>{`stair · ${st.treads} treads · ${st.tread_depth_m.toFixed(2)} m deep · ${st.width_m.toFixed(2)} m wide`}</title>
+              <title>{`stair ${i} · ${st.treads} treads · ${st.tread_depth_m.toFixed(2)} m deep · ${st.width_m.toFixed(2)} m wide`}</title>
               <polygon points={st.polygon.map((p) => `${p.x},${p.y}`).join(" ")} className="stair-outline" />
               {treadLines(st).map(([p, q], j) => (
                 <line key={j} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className="stair-tread" />
@@ -95,7 +107,7 @@ export default function PlanView({ floorplan, highlight = [] }) {
               className={`opening opening--${o.kind} ${o.confidence < 0.6 ? "opening--unsure" : ""}`}
               strokeWidth={Math.max(0.12, (floorplan.walls[o.wall_index]?.thickness_m || DEFAULT_WALL_M) * 1.1)}
             >
-              <title>{`${o.kind} · ${o.width_m.toFixed(2)} m · confidence ${o.confidence}`}</title>
+              <title>{`opening ${i} · ${o.kind} · ${o.width_m.toFixed(2)} m · confidence ${o.confidence}${o.verified ? " · checked by you" : ""}`}</title>
             </line>
           ))}
         </g>
@@ -106,9 +118,10 @@ export default function PlanView({ floorplan, highlight = [] }) {
               key={room.id}
               x={cx} y={-cy}
               fontSize={labelSize}
-              className={`room-label ${hover === room.id ? "room-label--hover" : ""}`}
+              className={`room-label ${hover === room.id ? "room-label--hover" : ""} ${assumed(room) ? "room-label--assumed" : ""}`}
             >
-              <tspan x={cx} dy="-0.2em">{room.label || room.id}</tspan>
+              <title>{roomTitle(room)}</title>
+              <tspan x={cx} dy="-0.2em">{room.label ? `${room.label}${assumed(room) ? "?" : ""}` : room.id}</tspan>
               <tspan x={cx} dy="1.2em" className="room-area">{room.area_m2.toFixed(1)} m²</tspan>
             </text>
           );

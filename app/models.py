@@ -22,12 +22,20 @@ class Wall(BaseModel):
     thickness_m: float | None = None
 
 
+LabelSource = Literal["human", "drawing", "ocr", "fixtures", "llm", "rules"]
+
+
 class Room(BaseModel):
     id: str
     label: str | None = None
     polygon: list[Point]
     area_m2: float
     inferred: bool = False  # True if derived from walls, not read from a rooms layer
+    # Where the label came from, so automatic passes never overwrite a person:
+    # "human" > "drawing" (DXF text) > "ocr" > "fixtures" > "llm" > "rules".
+    label_source: LabelSource | None = None
+    label_confidence: float | None = None
+    label_reason: str | None = None  # why an automatic pass chose the label
 
 
 class Opening(BaseModel):
@@ -43,6 +51,7 @@ class Opening(BaseModel):
     width_m: float
     wall_index: int | None = None
     confidence: float = 1.0
+    verified: bool = False  # a person confirmed or corrected it
 
 
 class Stair(BaseModel):
@@ -57,6 +66,43 @@ class Stair(BaseModel):
     width_m: float
     room_id: str | None = None  # room the stair stands in, when one contains it
     confidence: float = 0.7
+    verified: bool = False  # a person confirmed it
+
+
+class Fixture(BaseModel):
+    """A sanitary fixture read from the drawing (raster plans): toilet bowl or
+    basin ("round") or bathtub. Evidence for room types, for rules and the LLM."""
+
+    kind: Literal["round", "bathtub"]
+    center: Point
+    size_m: float
+    room_id: str | None = None
+
+
+class Assumption(BaseModel):
+    """A judgement an automatic reviewer (LLM or rules) made about the plan.
+
+    `op` is the edit it implies (see app/edits.py); `applied` says whether it
+    was applied on its own (only to things no person has set) or left as a
+    suggestion for a person to accept.
+    """
+
+    target: str               # "room_3", "stair 0", "opening 5"
+    claim: str                # "Sauna", "not a stair", ...
+    reason: str = ""
+    confidence: float = 0.5
+    source: Literal["llm", "rules"] = "rules"
+    op: dict | None = None
+    applied: bool = False
+
+
+class Correction(BaseModel):
+    """One correction a person made, in their words, and what it became."""
+
+    text: str
+    ops: list[dict] = []
+    interpreted_by: Literal["llm", "rules", "structured"] = "rules"
+    notes: list[str] = []
 
 
 class NormalizedFloorplan(BaseModel):
@@ -67,6 +113,9 @@ class NormalizedFloorplan(BaseModel):
     rooms: list[Room]
     openings: list[Opening] = []  # doors/windows
     stairs: list[Stair] = []      # raster plans: runs of evenly spaced treads
+    fixtures: list[Fixture] = []  # raster plans: toilets, basins, bathtubs
+    assumptions: list[Assumption] = []  # latest review (LLM or rules)
+    corrections: list[Correction] = []  # what people told us, in order
     # Raster only: the px/m the image was measured at. Lets the API rescale the
     # whole plan when the user calibrates it (no re-parse, no model run).
     pixels_per_meter: float | None = None

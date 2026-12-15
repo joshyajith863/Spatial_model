@@ -8,15 +8,12 @@ from app/skg/engine.py). Any LLM failure falls back to the rules;
 never guess silently.
 """
 
-import json
-import os
 
+from app.llm import client as llm
 from app.models import StructuredQuery
 from app.voice import rule_based_translator
 
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
-USE_LLM = os.getenv("USE_LLM", "0") == "1"  # opt-in; off by default
+# Ollama settings (USE_LLM, OLLAMA_URL, OLLAMA_MODEL) live in app/llm/client.py.
 
 SYSTEM_PROMPT = (
     "Convert the user's command into JSON with keys: "
@@ -27,21 +24,16 @@ SYSTEM_PROMPT = (
 
 
 def _llm_parse(text: str) -> StructuredQuery:
-    import urllib.request
-
-    body = json.dumps(
-        {"model": OLLAMA_MODEL, "system": SYSTEM_PROMPT, "prompt": text, "format": "json", "stream": False}
-    ).encode()
-    req = urllib.request.Request(OLLAMA_URL, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = json.loads(resp.read())["response"]
-    return StructuredQuery(**json.loads(raw))
+    data = llm.complete_json(SYSTEM_PROMPT, text)
+    if data is None:
+        raise RuntimeError("LLM unavailable")
+    return StructuredQuery(**data)
 
 
 def parse(text: str) -> StructuredQuery:
     """Translate `text` to a StructuredQuery. Falls back to intent="unknown"
     (which the API turns into a 422) rather than guessing."""
-    if USE_LLM:
+    if llm.enabled():
         try:
             q = _llm_parse(text)
             if q.intent != "unknown":

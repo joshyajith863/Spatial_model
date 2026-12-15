@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 
-from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
+from app.models import NormalizedFloorplan, Point, Wall
 
 MIN_PPM = 1.0
 MAX_PPM = 5000.0
@@ -82,24 +82,18 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         for w in floorplan.walls
     ]
     rooms = [
-        Room(
-            id=room.id,
-            label=room.label,
-            polygon=[point(p) for p in room.polygon],
-            area_m2=round(room.area_m2 * area_factor, 3),
-            inferred=room.inferred,
-        )
+        room.model_copy(update={
+            "polygon": [point(p) for p in room.polygon],
+            "area_m2": round(room.area_m2 * area_factor, 3),
+        })
         for room in floorplan.rooms
     ]
     openings = [
-        Opening(
-            kind=opening.kind,
-            start=point(opening.start),
-            end=point(opening.end),
-            width_m=round(opening.width_m * factor, 3),
-            wall_index=opening.wall_index,
-            confidence=opening.confidence,
-        )
+        opening.model_copy(update={
+            "start": point(opening.start),
+            "end": point(opening.end),
+            "width_m": round(opening.width_m * factor, 3),
+        })
         for opening in floorplan.openings
     ]
 
@@ -122,15 +116,24 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         f"x{factor:.3f} on lengths, x{area_factor:.3f} on areas)."
     )
 
-    return NormalizedFloorplan(
-        source_format=floorplan.source_format,
-        units=floorplan.units,
-        bounds=tuple(v * factor for v in floorplan.bounds),
-        walls=walls,
-        rooms=rooms,
-        openings=openings,
-        stairs=stairs,
-        pixels_per_meter=float(pixels_per_meter),
-        exits=list(floorplan.exits),
-        warnings=warnings,
-    )
+    fixtures = [
+        fixture.model_copy(update={
+            "center": point(fixture.center),
+            "size_m": round(fixture.size_m * factor, 3),
+        })
+        for fixture in floorplan.fixtures
+    ]
+
+    # Labels, assumptions and corrections are about what things are, not
+    # their size, so they carry over unchanged.
+    return floorplan.model_copy(update={
+        "bounds": tuple(v * factor for v in floorplan.bounds),
+        "walls": walls,
+        "rooms": rooms,
+        "openings": openings,
+        "stairs": stairs,
+        "fixtures": fixtures,
+        "pixels_per_meter": float(pixels_per_meter),
+        "exits": list(floorplan.exits),
+        "warnings": warnings,
+    }, deep=True)

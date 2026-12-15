@@ -104,7 +104,12 @@ def label_floorplan(
     named = 0
     for room in floorplan.rooms:
         if room.id in labels:
+            if room.label_source == "human":
+                continue  # a person named it; OCR does not get a say
             room.label = labels[room.id]
+            room.label_source = "ocr"
+            room.label_confidence = None
+            room.label_reason = "text read from the drawing"
             named += 1
 
     return {

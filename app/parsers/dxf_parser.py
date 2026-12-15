@@ -302,7 +302,8 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
     for i, poly in enumerate(room_polys):
         label = next((t for t, x, y in texts if poly.contains(SPoint(x, y))), None)
         rooms.append(Room(
-            id=f"room_{i}", label=label, area_m2=round(poly.area, 3), inferred=inferred,
+            id=f"room_{i}", label=label, label_source="drawing" if label else None,
+            area_m2=round(poly.area, 3), inferred=inferred,
             polygon=[Point(x=x, y=y) for x, y in poly.exterior.coords[:-1]],
         ))
 
