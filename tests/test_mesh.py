@@ -104,13 +104,18 @@ def test_a_door_off_the_walls_gets_no_floating_lintel():
         Opening(kind="door", start=Point(x=3, y=1), end=Point(x=3, y=2), width_m=1),      # in a wall
         Opening(kind="door", start=Point(x=1, y=3), end=Point(x=2, y=3), width_m=1),      # mid-room
         Opening(kind="door", start=Point(x=8.3, y=2), end=Point(x=9.3, y=2), width_m=1),  # outside
+        # across room_1, from the x=3 wall to the x=8 wall? no: 4 m long, between the
+        # y=4 partition and the y=0 shell, touching both but in line with neither
+        Opening(kind="door", start=Point(x=6, y=0), end=Point(x=6, y=4), width_m=4),
+        # next to a corner: in line with the x=3 wall at one end, meets y=4 at the other
+        Opening(kind="door", start=Point(x=3, y=3.1), end=Point(x=3, y=4), width_m=0.9),
     ]
     scene, warnings = build_scene(fp)
     walls = scene.geometry["walls"]
     width = walls.bounds[1][0] - walls.bounds[0][0]
     assert width < 8.5  # nothing hangs outside the 8 m building
-    assert any("2 door(s)/window(s) are not on a wall" in w for w in warnings)
+    assert any("3 door(s)/window(s) are not on a wall" in w for w in warnings)
     # The mid-room door left no lintel: no wall above the room's interior.
     import numpy as np
     from app.mesh.builder import _anchored_openings, MeshOptions
-    assert len(_anchored_openings(fp, MeshOptions())) == 1
+    assert len(_anchored_openings(fp, MeshOptions())) == 2

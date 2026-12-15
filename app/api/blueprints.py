@@ -889,7 +889,9 @@ def blueprint_glb(blueprint_id: str):
         raise HTTPException(status_code=422, detail=f"Could not build mesh: {exc}") from exc
     return Response(
         content=result.glb, media_type="model/gltf-binary",
-        headers={"Content-Disposition": f'inline; filename="{blueprint_id}.glb"'},
+        # Rebuilt after every correction: never let the browser reuse an old one.
+        headers={"Content-Disposition": f'inline; filename="{blueprint_id}.glb"',
+                 "Cache-Control": "no-store"},
     )
 
 

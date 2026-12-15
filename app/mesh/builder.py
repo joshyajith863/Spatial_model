@@ -87,24 +87,51 @@ OPENING_ANCHOR_REACH_M = 0.15
 
 
 def _anchored_openings(floorplan: NormalizedFloorplan, opts: MeshOptions) -> list:
-    """Openings with a wall at both ends: the only ones that get a lintel/sill.
+    """Openings that sit in a wall: the only ones that get a lintel/sill.
 
-    A door detected in the middle of a room, or one pushed outside the
-    building, has nothing to hang a lintel from: filling the wall across it
-    would leave a beam floating at door height. Those stay in the plan (a
-    person can fix or delete them) but are left out of the 3D model.
+    Both ends must touch a wall, and at least one of those walls must run in
+    the opening's direction, in line with it (a door in a gap continues its
+    wall; next to a corner its other end may meet a cross wall). A door
+    detected in the middle of a room, pushed outside the building, or lying
+    across a corridor between two parallel walls has nothing to hang a lintel
+    from: filling the wall across it would leave a beam floating at door
+    height. Those stay in the plan (a person can fix or delete them) but are
+    left out of the 3D model.
     """
+    import math
+
     from shapely.geometry import Point as ShapelyPoint
 
     if not floorplan.openings or not floorplan.walls:
         return []
-    walls = unary_union([_wall_polygon(w, _thickness(w, opts)) for w in floorplan.walls])
+    shapes = [(w, _wall_polygon(w, _thickness(w, opts)), _thickness(w, opts))
+              for w in floorplan.walls]
+    reach = OPENING_ANCHOR_REACH_M + OPENING_LENGTH_MARGIN_M
     out = []
     for opening in floorplan.openings:
-        reach = OPENING_ANCHOR_REACH_M + OPENING_LENGTH_MARGIN_M
-        ends = (ShapelyPoint(opening.start.x, opening.start.y),
-                ShapelyPoint(opening.end.x, opening.end.y))
-        if all(walls.distance(end) <= reach for end in ends):
+        ox, oy = opening.end.x - opening.start.x, opening.end.y - opening.start.y
+        length = math.hypot(ox, oy)
+        if length < 1e-6:
+            continue
+        ux, uy = ox / length, oy / length
+        mx, my = (opening.start.x + opening.end.x) / 2, (opening.start.y + opening.end.y) / 2
+        touches = []
+        for point in (opening.start, opening.end):
+            end = ShapelyPoint(point.x, point.y)
+            near = [(w, t) for w, poly, t in shapes if poly.distance(end) <= reach]
+            touches.append(near)
+        if not all(touches):
+            continue
+
+        def in_line(wall, thick) -> bool:
+            wx, wy = wall.end.x - wall.start.x, wall.end.y - wall.start.y
+            wl = math.hypot(wx, wy)
+            if wl < 1e-6 or abs((wx * ux + wy * uy) / wl) < 0.94:
+                return False  # not parallel
+            offset = abs((mx - wall.start.x) * wy - (my - wall.start.y) * wx) / wl
+            return offset <= thick / 2 + OPENING_ANCHOR_REACH_M
+
+        if any(in_line(w, t) for near in touches for w, t in near):
             out.append(opening)
     return out
 
