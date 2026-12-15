@@ -93,3 +93,24 @@ def test_opening_warnings_and_opt_out():
     _, warnings = build_scene(plan, MeshOptions(include_openings=False))
     assert not any(w.startswith("Cut ") for w in warnings)
 
+
+
+def test_a_door_off_the_walls_gets_no_floating_lintel():
+    from app.mesh.builder import build_scene, sample_floorplan
+    from app.models import Opening, Point
+
+    fp = sample_floorplan()
+    fp.openings = [
+        Opening(kind="door", start=Point(x=3, y=1), end=Point(x=3, y=2), width_m=1),      # in a wall
+        Opening(kind="door", start=Point(x=1, y=3), end=Point(x=2, y=3), width_m=1),      # mid-room
+        Opening(kind="door", start=Point(x=8.3, y=2), end=Point(x=9.3, y=2), width_m=1),  # outside
+    ]
+    scene, warnings = build_scene(fp)
+    walls = scene.geometry["walls"]
+    width = walls.bounds[1][0] - walls.bounds[0][0]
+    assert width < 8.5  # nothing hangs outside the 8 m building
+    assert any("2 door(s)/window(s) are not on a wall" in w for w in warnings)
+    # The mid-room door left no lintel: no wall above the room's interior.
+    import numpy as np
+    from app.mesh.builder import _anchored_openings, MeshOptions
+    assert len(_anchored_openings(fp, MeshOptions())) == 1

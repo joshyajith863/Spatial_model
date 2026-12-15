@@ -82,6 +82,33 @@ def _opening_thickness(floorplan: NormalizedFloorplan, opening, opts: MeshOption
     return opts.wall_thickness_m
 
 
+# How far an opening's end may be from a wall and still count as resting on it.
+OPENING_ANCHOR_REACH_M = 0.15
+
+
+def _anchored_openings(floorplan: NormalizedFloorplan, opts: MeshOptions) -> list:
+    """Openings with a wall at both ends: the only ones that get a lintel/sill.
+
+    A door detected in the middle of a room, or one pushed outside the
+    building, has nothing to hang a lintel from: filling the wall across it
+    would leave a beam floating at door height. Those stay in the plan (a
+    person can fix or delete them) but are left out of the 3D model.
+    """
+    from shapely.geometry import Point as ShapelyPoint
+
+    if not floorplan.openings or not floorplan.walls:
+        return []
+    walls = unary_union([_wall_polygon(w, _thickness(w, opts)) for w in floorplan.walls])
+    out = []
+    for opening in floorplan.openings:
+        reach = OPENING_ANCHOR_REACH_M + OPENING_LENGTH_MARGIN_M
+        ends = (ShapelyPoint(opening.start.x, opening.start.y),
+                ShapelyPoint(opening.end.x, opening.end.y))
+        if all(walls.distance(end) <= reach for end in ends):
+            out.append(opening)
+    return out
+
+
 def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
     """Return (wall_polygon, floor_polygon) as shapely geoms in plan coords.
 
@@ -92,7 +119,7 @@ def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
     """
     wall_parts = [_wall_polygon(w, _thickness(w, opts)) for w in floorplan.walls]
     if opts.include_openings:
-        for opening in floorplan.openings:
+        for opening in _anchored_openings(floorplan, opts):
             filler = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts),
                                       margin=0.0)
             if filler is not None:
@@ -167,7 +194,7 @@ def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
     """(z0, z1, footprint) for every opening that can be cut."""
     cuts = []
     top = max(0.0, opts.wall_height_m)
-    for opening in floorplan.openings:
+    for opening in _anchored_openings(floorplan, opts):
         if opening.kind == "door":
             z0, z1 = 0.0, min(opts.door_height_m, top)
         else:
@@ -268,7 +295,13 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
     if floor_geom is None and opts.include_floors:
         warnings.append("No room polygons; no floor slab generated.")
 
-    cut = [o for o in floorplan.openings] if opts.include_openings else []
+    cut = _anchored_openings(floorplan, opts) if opts.include_openings else []
+    loose = len(floorplan.openings) - len(cut) if opts.include_openings else 0
+    if loose and walls is not None:
+        warnings.append(
+            f"{loose} door(s)/window(s) are not on a wall (both ends need one), so the "
+            "3D model leaves them out instead of drawing a floating lintel. Delete or "
+            "fix them in the plan if they are wrong.")
     if cut and walls is not None:
         doors = sum(1 for o in cut if o.kind == "door")
         warnings.append(

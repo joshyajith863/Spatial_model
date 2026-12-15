@@ -210,7 +210,21 @@ def rule_assumptions(fp: NormalizedFloorplan) -> list[Assumption]:
                 target=f"stair {index}", claim="not a stair",
                 reason=f"stairs rarely stand in a {labels[stair.room_id]}; likely a bench, stove or tiling",
                 confidence=0.55, source="rules", op={"op": "delete_stair", "stair": index}))
+    from app.mesh.builder import MeshOptions, _anchored_openings
+
+    anchored = {id(o) for o in _anchored_openings(fp, MeshOptions())} if fp.walls else set()
+    loose = set()
+    for index, opening in enumerate(fp.openings):
+        if fp.walls and id(opening) not in anchored and not opening.verified:
+            loose.add(index)
+            out.append(Assumption(
+                target=f"opening {index}", claim=f"not a {opening.kind}",
+                reason="no wall at its ends, so it is left out of the 3D model; "
+                       "likely a door swing or line work read as a door",
+                confidence=0.5, source="rules", op={"op": "delete_opening", "opening": index}))
     for index, (opening, rooms) in enumerate(zip(fp.openings, touches)):
+        if index in loose:
+            continue
         if opening.kind == "window" and len(rooms) == 2 and not opening.verified:
             out.append(Assumption(
                 target=f"opening {index}", claim="a door",
