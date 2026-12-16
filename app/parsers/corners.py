@@ -129,6 +129,13 @@ def _lines(fp: NormalizedFloorplan, skip):
             yield ("window", index, (other.start.x, other.start.y), (other.end.x, other.end.y))
 
 
+def _angle(r, c, d) -> float:
+    """Angle in degrees (0-90) between direction r and line c-d."""
+    lw = math.dist(c, d)
+    s_ = ((d[0] - c[0]) / lw, (d[1] - c[1]) / lw)
+    return math.degrees(math.acos(min(1.0, abs(r[0] * s_[0] + r[1] * s_[1]))))
+
+
 def align_crossing_openings(fp: NormalizedFloorplan, min_angle_deg: float = 45.0) -> int:
     """Turn openings that cross a wall (or a window) steeply to lie along it.
 
@@ -143,8 +150,15 @@ def align_crossing_openings(fp: NormalizedFloorplan, min_angle_deg: float = 45.0
         if length < 1e-6:
             continue
         r = ((q[0] - p[0]) / length, (q[1] - p[1]) / length)
+        lines = list(_lines(fp, opening))
+        # An opening square to the walls that only reaches into a wall at one
+        # end (a doorway ending at a corner) does not cross it; a skewed one
+        # is turned wherever it meets a wall.
+        square = any(_angle(r, c, d) < 3.0 or _angle(r, c, d) > 87.0
+                     for _, _, c, d in lines if math.dist(c, d) > 1e-6)
+        margin = min(0.25, 0.25 * length) if square else 0.0
         best = None
-        for kind, index, c, d in _lines(fp, opening):
+        for kind, index, c, d in lines:
             lw = math.dist(c, d)
             if lw < 1e-6:
                 continue
@@ -156,7 +170,7 @@ def align_crossing_openings(fp: NormalizedFloorplan, min_angle_deg: float = 45.0
             if hit is None:
                 continue
             t, u = hit
-            if not (0.0 <= t <= length and -0.05 <= u <= lw + 0.05):
+            if not (margin <= t <= length - margin and -0.05 <= u <= lw + 0.05):
                 continue  # does not actually cross it
             score = (kind == "wall", angle)
             if best is None or score > best[0]:

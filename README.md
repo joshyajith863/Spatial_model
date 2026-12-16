@@ -97,7 +97,14 @@ After either engine, `app/parsers/corners.py` tidies what reads as errors in 2D 
   face, giving a clean filled corner. Tee junctions and door jambs are left alone.
 - **Doors across walls:** a door read from its swing arc can come out perpendicular to its wall.
   It is turned to lie along the wall (or the window line) it crosses, at most 1.2 m wide, and a
-  window under it gives up that stretch.
+  window under it gives up that stretch. A doorway that only reaches into a wall at its end (a
+  door right at a corner) does not cross it and is left alone.
+- **Doors at a corner (YOLO engine):** two doors on adjacent walls can both land on one wall,
+  because a door symbol's leaf lies along the other wall. Doors that overlap or nearly touch on
+  one wall line, or that do not sit on a wall line at all, are placed again jointly: each side of
+  each door symbol is read against the wall mask for a gap with wall carrying on in line, and
+  every door takes its best gap that no other door has. A door already sitting in one of its own
+  gaps keeps it; the other one moves.
 - **Windows on top of windows:** overlapping windows on one line are merged.
 
 ## Corrections and the LLM

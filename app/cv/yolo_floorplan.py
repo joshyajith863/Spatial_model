@@ -370,6 +370,242 @@ def _wall_gap_segment(
     return best[1], best[2]
 
 
+DOORWAY_MIN_M, DOORWAY_MAX_M = 0.4, 1.7
+INLINE_WALL_M = 0.25   # a wall carrying on in line for this long bounds a doorway
+
+
+def _doorway_candidates(mask: np.ndarray, wall: np.ndarray, ppm: float) -> list[tuple]:
+    """Gaps in a wall line along the sides of a door symbol, best first.
+
+    A door symbol (leaf + quarter arc) fills a square box; one straight side
+    is the doorway, the other the open leaf. For each side, the line is slid
+    across a wall's width to the wall's centre, and the wall is read along it:
+    a doorway is a run with no wall, 0.4-1.7 m long, with a wall carrying on
+    in line (>= 0.25 m) past at least one end (past both unless it ends at a
+    corner). The leaf, pointing into the room, only crosses a wall.
+
+    Returns [(score, (x0, y0), (x1, y1))] in image pixels.
+    """
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return []
+    contour = max(contours, key=cv2.contourArea)
+    box = cv2.boxPoints(cv2.minAreaRect(contour))
+    h, w = wall.shape
+    step = 1.0
+    pad = 0.8 * ppm               # read the wall this far past each end of a side
+    shift_max = int(round(0.15 * ppm))
+    inline = INLINE_WALL_M * ppm
+    out = []
+    for i in range(4):
+        p, q = box[i], box[(i + 1) % 4]
+        length = float(math.hypot(q[0] - p[0], q[1] - p[1]))
+        if length < 0.3 * ppm or length > 2.0 * ppm:
+            continue
+        ux, uy = (q[0] - p[0]) / length, (q[1] - p[1]) / length
+        nx, ny = -uy, ux
+        ts = np.arange(-pad, length + pad + step, step)
+        best_line = None
+        for off in range(-shift_max, shift_max + 1):
+            xs = np.clip(np.round(p[0] + ux * ts + nx * off).astype(int), 0, w - 1)
+            ys = np.clip(np.round(p[1] + uy * ts + ny * off).astype(int), 0, h - 1)
+            profile = wall[ys, xs]
+            outside = (ts < 0) | (ts > length)
+            support = profile[outside].mean() if outside.any() else 0.0
+            if best_line is None or support > best_line[0]:
+                best_line = (support, off, profile)
+        _, off, profile = best_line
+        # Runs of "no wall" along the line.
+        padded = np.concatenate([[1], profile.astype(np.int8), [1]])
+        edges = np.flatnonzero(np.diff(padded))
+        for g0, g1 in zip(edges[0::2], edges[1::2]):  # [g0, g1) has no wall
+            open_left, open_right = g0 == 0, g1 >= len(profile)
+            if open_left and open_right:
+                continue  # no wall anywhere along this side
+            # A gap running off the read-out (a window or an unwalled stretch
+            # next to the door) is clipped to the side of the symbol.
+            t0 = 0.0 if open_left else ts[g0]
+            t1 = length if open_right else ts[g1 - 1]
+            gap = t1 - t0
+            if not (DOORWAY_MIN_M * ppm <= gap <= DOORWAY_MAX_M * ppm):
+                continue
+            covered = max(0.0, min(t1, length) - max(t0, 0.0))
+            if covered < 0.5 * gap:
+                continue  # this gap is mostly outside the symbol
+
+            def wall_run(start, direction, hole=2):
+                # Length of wall from start on, stepping over pixel holes.
+                n, j, miss = 0, start, 0
+                while 0 <= j < len(profile):
+                    if profile[j]:
+                        n, miss = n + 1 + miss, 0
+                    else:
+                        miss += 1
+                        if miss > hole:
+                            break
+                    j += direction
+                return n * step
+
+            def in_line_run(start, direction):
+                # Wall carrying on along the line; a wall crossing it (wider
+                # sideways than it runs along) does not count.
+                run = wall_run(start, direction)
+                if run < inline:
+                    return 0.0
+                mid = ts[min(max(start + direction * int(run / 2), 0), len(ts) - 1)]
+                cx = p[0] + ux * mid + nx * off
+                cy = p[1] + uy * mid + ny * off
+                return 0.0 if _wall_width(wall, cx, cy, nx, ny, run) > run else run
+
+            left = 0.0 if open_left else in_line_run(g0 - 1, -1)
+            right = 0.0 if open_right else in_line_run(g1, 1)
+            in_line = (left >= inline) + (right >= inline)
+            if open_left or open_right:
+                # Bounded on one side only (a window or an undrawn stretch
+                # next to the door): needs a real wall there, the line must
+                # meet a wall again further on (it is a wall line, not a
+                # leaf pointing into a room), and it is weaker evidence.
+                if in_line == 0 or not _wall_further(
+                        wall, p, (ux, uy), (nx, ny), off,
+                        -pad if open_left else length + pad,
+                        -1 if open_left else 1, ppm):
+                    continue
+                in_line = 0.5
+            elif in_line == 0:
+                continue  # walls only cross here: a room's span, not a doorway
+            score = in_line + covered / gap + 0.5 * covered / length
+            a = (float(p[0] + ux * t0 + nx * off), float(p[1] + uy * t0 + ny * off))
+            b = (float(p[0] + ux * t1 + nx * off), float(p[1] + uy * t1 + ny * off))
+            out.append((score, a, b))
+    out.sort(key=lambda c: -c[0])
+    return out
+
+
+def _wall_width(wall, cx, cy, nx, ny, limit) -> float:
+    """Wall pixels across (cx, cy) along the normal (nx, ny), up to ~limit each way."""
+    h, w = wall.shape
+    total = 0
+    for sign in (1, -1):
+        miss = 0
+        for t in range(1, int(limit) + 2):
+            x, y = int(round(cx + sign * nx * t)), int(round(cy + sign * ny * t))
+            if not (0 <= x < w and 0 <= y < h):
+                break
+            if wall[y, x]:
+                total += 1 + miss
+                miss = 0
+            else:
+                miss += 1
+                if miss > 1:
+                    break
+    return float(total + 1)
+
+
+def _wall_further(wall, p, u, n, off, t_start, direction, ppm,
+                  reach_m: float = 2.0) -> bool:
+    """Is there wall on the line (p + t*u + off*n) within reach_m past t_start?"""
+    h, w = wall.shape
+    ts = t_start + direction * np.arange(0.0, reach_m * ppm, 1.0)
+    xs = np.round(p[0] + u[0] * ts + n[0] * off).astype(int)
+    ys = np.round(p[1] + u[1] * ts + n[1] * off).astype(int)
+    inside = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+    return bool(wall[ys[inside], xs[inside]].any())
+
+
+def _same_gap(a, b, tol: float) -> bool:
+    """Two doorway segments on the same stretch of wall."""
+    (a0, a1), (b0, b1) = a, b
+    la = math.hypot(a1[0] - a0[0], a1[1] - a0[1])
+    lb = math.hypot(b1[0] - b0[0], b1[1] - b0[1])
+    if la < 1 or lb < 1:
+        return False
+    ux, uy = (a1[0] - a0[0]) / la, (a1[1] - a0[1]) / la
+    vx, vy = (b1[0] - b0[0]) / lb, (b1[1] - b0[1]) / lb
+    if abs(ux * vx + uy * vy) < 0.9:
+        return False
+    if abs((b0[0] - a0[0]) * -uy + (b0[1] - a0[1]) * ux) > tol:
+        return False
+    s0 = (b0[0] - a0[0]) * ux + (b0[1] - a0[1]) * uy
+    s1 = (b1[0] - a0[0]) * ux + (b1[1] - a0[1]) * uy
+    lo, hi = max(0.0, min(s0, s1)), min(la, max(s0, s1))
+    return hi - lo > 0.5 * min(la, lb)
+
+
+def _doors_collide(a, b, ppm: float) -> bool:
+    """Two door segments on one wall line that overlap or nearly touch: two
+    doors at a corner both put on the same wall."""
+    (a0, a1), (b0, b1) = a, b
+    la = math.hypot(a1[0] - a0[0], a1[1] - a0[1])
+    lb = math.hypot(b1[0] - b0[0], b1[1] - b0[1])
+    if la < 1 or lb < 1:
+        return False
+    ux, uy = (a1[0] - a0[0]) / la, (a1[1] - a0[1]) / la
+    vx, vy = (b1[0] - b0[0]) / lb, (b1[1] - b0[1]) / lb
+    if abs(ux * vx + uy * vy) < 0.9:
+        return False
+    for bx, by in (b0, b1):
+        if abs((bx - a0[0]) * -uy + (by - a0[1]) * ux) > 0.15 * ppm:
+            return False
+    s0 = (b0[0] - a0[0]) * ux + (b0[1] - a0[1]) * uy
+    s1 = (b1[0] - a0[0]) * ux + (b1[1] - a0[1]) * uy
+    between = max(min(s0, s1) - la, -max(s0, s1))   # < 0: they overlap
+    return between < 0.3 * ppm
+
+
+def _on_wall_line(segment, wall: np.ndarray, ppm: float) -> bool:
+    """Does a wall carry on in line (>= INLINE_WALL_M) past either end?"""
+    (x0, y0), (x1, y1) = segment
+    length = math.hypot(x1 - x0, y1 - y0)
+    if length < 1:
+        return False
+    ux, uy = (x1 - x0) / length, (y1 - y0) / length
+    nx, ny = -uy, ux
+    h, w = wall.shape
+    need = INLINE_WALL_M * ppm
+    reach = int(0.15 * ppm) + int(need) + 2
+    for (ex, ey), d in (((x0, y0), -1), ((x1, y1), 1)):
+        for off in range(-int(0.1 * ppm), int(0.1 * ppm) + 1):
+            run = best = 0
+            for t in range(reach):
+                x = int(round(ex + d * ux * t + nx * off))
+                y = int(round(ey + d * uy * t + ny * off))
+                if not (0 <= x < w and 0 <= y < h):
+                    break
+                run = run + 1 if wall[y, x] else 0
+                best = max(best, run)
+            if best >= need:
+                return True
+    return False
+
+
+def assign_doorways(masks: list[np.ndarray], wall_mask: np.ndarray, ppm: float,
+                    reserved: list | None = None) -> list:
+    """A doorway for each door mask (or None), no two doors in one gap.
+
+    Every door's candidate gaps go into one pool, best score first; a door
+    takes its best gap that no other door took (nor any in ``reserved``,
+    doorways already settled). Where a leaf lies along another wall's
+    doorway (two doors at a corner), the door whose symbol covers that gap
+    better keeps it and the other moves to its own gap.
+    """
+    wall = wall_mask > 0
+    pool = []
+    for index, mask in enumerate(masks):
+        for score, a, b in _doorway_candidates(mask, wall, ppm):
+            pool.append((score, index, (a, b)))
+    pool.sort(key=lambda c: -c[0])
+    chosen: list = [None] * len(masks)
+    taken: list = list(reserved or [])
+    for score, index, segment in pool:
+        if chosen[index] is not None:
+            continue
+        if any(_same_gap(segment, other, 0.1 * ppm) for other in taken):
+            continue
+        chosen[index] = segment
+        taken.append(segment)
+    return chosen
+
+
 def _gap_in_mask(mask: np.ndarray, gaps, taken: list[bool], reach_px: float = 4.0):
     """The untaken wall gap whose midpoint lies in (or touches) the mask; the
     one nearest the mask's centroid wins. Marks it taken."""
@@ -644,6 +880,9 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
 
     openings: list[Opening] = []
     lookup = class_lookup(result)
+
+    # Each opening gets a segment from the rules below, one at a time.
+    placed = []   # (kind, score, mask, segment)
     for polygon, cls, score in zip(polygons, classes, confidences):
         kind = lookup.get(int(cls))
         if kind not in ("door", "window"):
@@ -661,6 +900,49 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
             segment = _project_onto_wall(polygon, segments, ppm)
         if segment is None:
             segment = opening_segment(polygon)
+        placed.append([kind, score, mask, segment])
+
+    # Doors at a corner often both land on one wall, and a door can end up
+    # across a wall instead of along it. Those doors are placed again, jointly,
+    # from the gaps along their symbols' sides; settled doors keep theirs.
+    wall = wall_mask > 0
+    doors = [i for i, item in enumerate(placed) if item[0] == "door"]
+    redo = set()
+    cands: dict = {}
+
+    def fits(i) -> bool:
+        """The door's segment is one of the gaps along its own symbol."""
+        if i not in cands:
+            cands[i] = _doorway_candidates(placed[i][2], wall, ppm)
+        return any(_same_gap(placed[i][3], (a, b), 0.1 * ppm) for _, a, b in cands[i])
+
+    for i in doors:
+        seg = placed[i][3]
+        if seg is None or not _on_wall_line(seg, wall, ppm):
+            redo.add(i)
+    for n, i in enumerate(doors):
+        for j in doors[n + 1:]:
+            a, b = placed[i][3], placed[j][3]
+            if a is None or b is None or not _doors_collide(a, b, ppm):
+                continue
+            mi, mj = placed[i][2] > 0, placed[j][2] > 0
+            overlap = np.logical_and(mi, mj).sum() / max(1, min(mi.sum(), mj.sum()))
+            if overlap >= 0.8:
+                continue   # one door found twice: deduplicated below
+            fi, fj = fits(i), fits(j)
+            if fi != fj:   # the one sitting in its own doorway keeps it
+                redo.add(j if fi else i)
+            else:
+                redo.update((i, j))
+    if redo:
+        order = sorted(redo)
+        reserved = [placed[i][3] for i in doors if i not in redo and placed[i][3] is not None]
+        moved = assign_doorways([placed[i][2] for i in order], wall_mask, ppm, reserved)
+        for i, segment in zip(order, moved):
+            if segment is not None:
+                placed[i][3] = segment
+
+    for kind, score, mask, segment in placed:
         if segment is None:
             continue
 

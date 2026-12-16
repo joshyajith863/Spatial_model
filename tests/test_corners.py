@@ -62,3 +62,12 @@ def test_a_door_across_a_window_takes_its_stretch_and_windows_merge():
     assert (window.kind, door.kind) == ("window", "door")
     assert sorted([door.start.y, door.end.y]) == pytest.approx([3.0, 4.2])   # pushed to the wall end
     assert sorted([window.start.y, window.end.y]) == pytest.approx([4.2, 8.0])
+
+
+def test_a_doorway_ending_at_a_corner_is_not_turned():
+    # The door's end reaches 0.1 m into the crossing wall (the wall's half
+    # thickness): it ends at the corner, it does not cross the wall.
+    plan = fp([W(0, 0, 6, 0), W(0, 0, 0, 4)],
+              [Opening(kind="door", start=Point(x=-0.1, y=0), end=Point(x=0.9, y=0), width_m=1.0)])
+    assert align_crossing_openings(plan) == 0
+    assert plan.openings[0].end.y == pytest.approx(0)
