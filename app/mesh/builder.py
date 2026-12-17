@@ -50,6 +50,9 @@ class MeshOptions:
     window_head_m: float = DEFAULT_WINDOW_HEAD_M
     # A simple gable roof over the building's outline (for walking through in VR).
     include_roof: bool = False
+    # Empty nodes the viewer uses for voice: "plan_origin" (plan (0, 0)) and
+    # "anchor_<room id>" (a point inside each room), on the floor.
+    include_anchors: bool = True
     roof_pitch_deg: float = 30.0
     roof_overhang_m: float = 0.4
 
@@ -417,6 +420,9 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
     if floors is not None:
         scene.add_geometry(floors, node_name="floors", geom_name="floors")
 
+    if opts.include_anchors:
+        _add_anchors(scene, floorplan, shift)
+
     if opts.include_roof:
         roof = _roof_mesh(wall_geom, floor_geom, opts)
         if roof is not None:
@@ -437,6 +443,28 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
             scene.add_geometry(ceiling, node_name="ceiling", geom_name="ceiling")
 
     return scene, warnings
+
+
+def _add_anchors(scene, floorplan: NormalizedFloorplan, shift) -> None:
+    """Plan (x, y) sits at world (x, 0, -y) + shift; mark the origin and a
+    point inside every room so the viewer can teleport and tell where the
+    user stands without knowing the shift."""
+    def node(name: str, x: float, y: float) -> None:
+        matrix = np.eye(4)
+        matrix[:3, 3] = [x + shift[0], 0.0, -y + shift[2]]
+        scene.graph.update(frame_to=name, frame_from=scene.graph.base_frame, matrix=matrix)
+
+    node("plan_origin", 0.0, 0.0)
+    for room in floorplan.rooms:
+        if len(room.polygon) < 3:
+            continue
+        try:
+            from app.voice.assistant import _inside_point
+
+            x, y = _inside_point(room)
+        except Exception:  # noqa: BLE001 - a broken polygon just gets no anchor
+            continue
+        node(f"anchor_{room.id}", x, y)
 
 
 def _centre_shift(meshes: list[trimesh.Trimesh]) -> list[float]:

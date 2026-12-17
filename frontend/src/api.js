@@ -87,3 +87,16 @@ export function review(id) {
 export function llmStatus() {
   return request("/api/llm/status");
 }
+
+// Voice assistant: a command in words -> { reply, actions, ... }.
+export function assistant(id, text, where = {}) {
+  return postJson(`/api/voice/${id}/ask`, { text, ...where });
+}
+
+// The same, from a recording (Whisper on the server).
+export function assistantAudio(id, audio, ext, where = {}) {
+  const form = new FormData();
+  form.append("audio", audio, `command.${ext || "webm"}`);
+  if (where.room) form.append("room", where.room);
+  return request(`/api/voice/${id}/listen`, { method: "POST", body: form });
+}

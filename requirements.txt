@@ -11,6 +11,12 @@ shapely>=2
 numpy
 ezdxf                     # DXF ingestion (app/parsers/dxf_parser.py)
 
+# --- Voice (optional) ---------------------------------------------------
+# Offline speech-to-text for the assistant; without it the pages use the
+# browser's own speech recognition (Chrome/Edge, not in VR headsets).
+# First use downloads the Whisper model (base.en, ~140 MB).
+# faster-whisper
+
 # --- 3D mesh / GLB export (app/mesh/builder.py) -----------------------
 # manifold3d is optional - trimesh uses it for faster/robust booleans when present.
 trimesh

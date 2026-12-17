@@ -464,6 +464,61 @@ Accept a natural-language (or transcribed voice) command, translate it into one 
 
 ---
 
+## Voice assistant (`/api/voice`)
+
+The assistant answers one command at a time with a sentence to speak and actions for the views.
+Rules read the usual phrasings; the LLM (when on) only routes the rest to one of the same
+intents. Numbers come from the plan and the room graph. Works before `/confirm` (on a draft graph).
+
+### `POST /api/voice/{blueprint_id}/ask`
+- **Input:** `{ "text": "how do I get to the sauna", "here": {"x": 2.0, "y": 3.0} | null,
+  "room": "room_0" | null, "allow_edits": true }`. `here` is where the user stands in plan metres
+  (the viewer computes it from the GLB's `plan_origin` node); `room` is an alternative.
+- **Output (200):**
+  ```json
+  {
+    "text": "how do I get to the sauna",
+    "reply": "From here to the sauna, go through the hall: 2 doors, about 9 metres.",
+    "intent": "find_path",
+    "actions": [
+      {"type": "route", "rooms": ["room_0", "room_1", "room_3"], "points": [[2, 3], [5, 1.5], ...], "distance_m": 8.9},
+      {"type": "highlight", "rooms": ["room_0", "room_1", "room_3"]}
+    ],
+    "result": {"path": ["room_0", "room_1", "room_3"], "hops": 2, "approx_distance_m": 8.9},
+    "understood_by": "rules",
+    "changed": false,
+    "here": "room_0"
+  }
+  ```
+  `intent` ∈ `go_to, find_path, check_egress, compute_area, total_area, where_am_i, where_is,
+  room_info, list_rooms, count_rooms, describe_plan, roof, view, correction, undo, help, unknown`.
+  Action types: `teleport {room, point}`, `route {rooms, points, distance_m, exit?}`,
+  `highlight {rooms}`, `roof {on}`, `view {mode: top|reset}`, `reload` (the plan changed).
+  A sentence the assistant cannot use still answers 200, with `intent: "unknown"` and a hint.
+  Route lengths go room centre → door → room centre: an estimate, not a measured walk.
+- **Errors:** 404 unknown blueprint, 409 no parsed plan, 422 empty text.
+
+### `POST /api/voice/{blueprint_id}/listen`
+Multipart: `audio` (webm/ogg/mp4/wav, under 10 MB) and optional form fields `x`, `y`, `room`,
+`allow_edits`. Transcribes with Whisper on the server, then answers as `/ask`.
+**503** when faster-whisper is not installed (the pages then use browser speech recognition).
+
+### `POST /api/voice/transcribe?blueprint_id=`
+Multipart `audio` → `{ "text", "language", "seconds" }`. With `blueprint_id`, the plan's room
+names bias the transcription.
+
+### `GET /api/voice/status`
+`{ "stt": {"engine": "whisper" | "browser", "model", "installed", "enabled", "loaded", "hint"},
+"tts": {"engine": "browser"}, "llm": {"enabled", "model", "reachable"} }`.
+Settings: `WHISPER_MODEL` (default `base.en`), `WHISPER_DEVICE` (`cpu`), `USE_WHISPER=0`.
+
+### GLB anchors
+`GET /api/blueprints/{id}/glb` also carries empty nodes: `plan_origin` (plan point (0, 0)) and
+`anchor_<room id>` (a point inside each room, on the floor). Plan (x, y) is world
+(origin.x + x, 0, origin.z − y).
+
+---
+
 ## Site screening (`/api/site`)
 
 ### `POST /api/site/report`

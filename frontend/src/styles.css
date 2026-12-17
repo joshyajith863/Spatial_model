@@ -189,3 +189,17 @@ th { color: var(--muted); font-weight: 500; }
 .pill--applied { background: #e4f4ea; color: #1f6e40; }
 .source { font-size: 12px; color: var(--muted); }
 textarea.fix-input { width: 100%; min-height: 54px; resize: vertical; font: inherit; padding: 6px 8px; box-sizing: border-box; }
+
+/* Assistant */
+.assistant .log { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+                  background: var(--bg); border-radius: 8px; padding: 8px; }
+.assistant .turn p { margin: 0; }
+.assistant .said { font-size: 12px; color: var(--muted); }
+.assistant .said::before { content: "“"; }
+.assistant .said::after { content: "”"; }
+.assistant .said.live { font-style: italic; }
+.assistant .reply { font-size: 13px; line-height: 1.4; }
+.assistant .mic { flex: 0 0 auto; width: 40px; font-size: 16px; padding: 0; touch-action: none; user-select: none; }
+.assistant .mic--on { background: #c0394c; border-color: #c0394c; color: #fff; }
+.assistant label.inline { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.assistant label.inline input { width: auto; margin: 0; }

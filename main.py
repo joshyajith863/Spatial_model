@@ -715,6 +715,12 @@ def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
         print(f"  llm    : ! {llm_info['last_error'] or 'not reachable at ' + llm_info['url']}")
     else:
         print(f"  llm    : off ({llm_info['last_error']})")
+    from app.voice import stt
+
+    if stt.enabled():
+        print(f"  voice  : Whisper {stt.model_name()} on this computer (works in VR)")
+    else:
+        print("  voice  : browser speech (Chrome/Edge); for VR: pip install faster-whisper")
     print(f"\n  host={host} port={port} reload={reload} scheme={scheme}")
     if not ssl_certfile:
         print("  phones need HTTPS for WebXR: pass --certfile cert.pem --keyfile key.pem")

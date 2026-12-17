@@ -157,6 +157,39 @@ Tuned for a CPU without much RAM:
 server is reachable, which models are pulled, and whether the chosen one is among them. Any LLM
 failure falls back to rules; the app never stops working without one.
 
+## Voice assistant
+
+Talk to the plan in the app (section 4) or inside the 3D / VR viewer. Hold the 🎤 button (or
+**Space** on a keyboard, the **grip** button on a VR controller) while you talk; the answer is
+spoken back and the view moves.
+
+| Say | What happens |
+|---|---|
+| *take me to the kitchen* | teleports you into the kitchen (VR), or flies the camera over it |
+| *how do I get to the bedroom* | the route from where you stand is drawn through the doors, with its length |
+| *where is the nearest exit* | route to an exit (mark exits by saying *the hall is an exit*) |
+| *where am I* / *how big is this room* | the room you are standing in |
+| *where is the sauna* / *tell me about the hall* | position, size, doors, windows, neighbours |
+| *what rooms are there* / *how many bedrooms* / *describe the house* | a short summary |
+| *hide the roof* / *top view* / *reset view* | view controls |
+| *this room is the sauna* / *rooms 1 and 2 are one bathroom* | a correction (say *undo* to revert) |
+
+How it fits together:
+- **Understanding:** rules read the usual phrasings instantly; the local LLM (Ollama, when on)
+  only picks one of these intents and copies the room names for anything else. Every number,
+  route and area comes from the plan and the room graph, never from the model.
+- **Where you are:** the GLB carries an empty node at each room (`anchor_<room id>`) and at the
+  plan origin (`plan_origin`), so the viewer sends its position in plan metres and the server
+  finds the room you are in; "here" and "this room" mean that room.
+- **Speech in:** with `pip install faster-whisper` the server transcribes on your CPU (Whisper
+  `base.en`, set `WHISPER_MODEL` for another), offline, biased toward the plan's room names. This
+  is what works in a VR headset browser. Without it the pages use the browser's own speech
+  recognition (Chrome/Edge; it sends audio to the browser maker, and headsets do not have it).
+- **Speech out:** the browser's `speechSynthesis`; untick *speak replies* to keep it quiet.
+- **In VR:** the reply also shows on a small panel in front of you. Microphones need HTTPS on
+  anything but `localhost`, the same as WebXR (see *Running on your local network*). Allow the
+  microphone once before entering VR: the permission prompt can hide behind the headset view.
+
 ## Academic Foundations
 
 - **Perception** — *CubiCasa5K* (Kalervo et al., 2021)
@@ -301,7 +334,8 @@ python main.py serve --port 8000 --open
 Open `http://localhost:8000/`. The page has three steps: **upload** a DXF, image or PDF (for
 images, pick the engine and optionally the pixels per metre), **check** the counts of rooms,
 doors and windows on a 2D plan (doors green, windows blue) or in the **3D model** tab, then
-**ask** something like `path from Living to Bath`; the route lights up on the plan. The
+**ask** the assistant (by voice or typing) something like *how do I get from the living room
+to the bath*; the route lights up on the plan and in 3D (see *Voice assistant*). The
 **Details** tab lists every opening with its width and confidence, plus the parser's notes.
 
 The app is React (`frontend/`), and its built files are committed in `app/static/ui/`, so

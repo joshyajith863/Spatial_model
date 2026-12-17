@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  acceptAssumptions, ask, confirmBlueprint, correct, getFloorplan, glbUrl,
+  acceptAssumptions, assistant, assistantAudio, correct, getFloorplan, glbUrl,
   llmStatus, review, undo, uploadBlueprint,
 } from "./api.js";
 import PlanView from "./PlanView.jsx";
+import { createListener, speak, voiceStatus } from "./voice.js";
 
 const ACCEPT = ".dxf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
 
@@ -17,6 +18,57 @@ export default function App() {
   const [blueprint, setBlueprint] = useState(null); // { id, filename, floorplan }
   const [tab, setTab] = useState("plan");
   const [glbVersion, setGlbVersion] = useState(0);
+  const viewerRef = useRef(null);
+  const pendingActions = useRef([]);
+  const [log, setLog] = useState([]);      // the assistant conversation
+  const [here, setHere] = useState(null);  // room the user is in (from teleports)
+
+  function sendToViewer(actions) {
+    const frame = viewerRef.current?.contentWindow;
+    if (frame) frame.postMessage({ type: "spatial-copilot:actions", actions }, "*");
+    else pendingActions.current.push(...actions);
+  }
+
+  async function refreshFloorplan() {
+    if (!blueprint) return;
+    try {
+      const floorplan = await getFloorplan(blueprint.id);
+      setBlueprint((b) => ({ ...b, floorplan }));
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  // One answer from the assistant (asked here or inside the 3D viewer).
+  function onAnswer(answer, fromViewer = false) {
+    setLog((l) => [...l.slice(-30), answer]);
+    if (answer.here) setHere(answer.here);
+    const teleport = answer.actions.find((a) => a.type === "teleport");
+    if (teleport) setHere(teleport.room);
+    const route = answer.actions.find((a) => a.type === "route");
+    const marked = answer.actions.find((a) => a.type === "highlight");
+    if (route || marked) setBlueprint((b) => ({ ...b, route: route ? route.rooms : marked.rooms }));
+    if (answer.changed) {
+      refreshFloorplan();
+      if (!fromViewer && tab !== "3d") setGlbVersion((v) => v + 1);
+    }
+    if (fromViewer) return;
+    const view = answer.actions.filter((a) => ["teleport", "roof", "view", "route", "highlight", "reload"].includes(a.type));
+    if (tab === "3d") sendToViewer(view);
+    else if (answer.actions.some((a) => ["teleport", "roof", "view"].includes(a.type))) {
+      pendingActions.current = view;
+      setTab("3d");
+    }
+  }
+
+  useEffect(() => {
+    function onMessage(event) {
+      const data = event.data || {};
+      if (data.type === "spatial-copilot:answer" && data.answer) onAnswer(data.answer, true);
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  });
 
   const isDxf = file?.name.toLowerCase().endsWith(".dxf");
 
@@ -28,6 +80,8 @@ export default function App() {
     try {
       const result = await uploadBlueprint(file, { engine, pixelsPerMeter: ppm, units });
       setBlueprint({ id: result.id, filename: result.filename, floorplan: result.floorplan, confirmed: false });
+      setLog([]);
+      setHere(null);
       setTab("plan");
       setGlbVersion((v) => v + 1);
     } catch (e) {
@@ -112,14 +166,7 @@ export default function App() {
           />
         )}
         {blueprint && (
-          <AskPanel
-            blueprint={blueprint}
-            onConfirmed={() => setBlueprint((b) => ({ ...b, confirmed: true }))}
-            onResult={(path) => {
-              setBlueprint((b) => ({ ...b, route: path }));
-              setTab("plan");
-            }}
-          />
+          <AssistantPanel blueprint={blueprint} log={log} here={here} onAnswer={onAnswer} />
         )}
       </aside>
 
@@ -144,6 +191,14 @@ export default function App() {
               <div className="viewer">
                 <iframe
                   key={glbVersion}
+                  ref={viewerRef}
+                  allow="microphone; xr-spatial-tracking; fullscreen"
+                  onLoad={() => {
+                    if (pendingActions.current.length) {
+                      sendToViewer(pendingActions.current);
+                      pendingActions.current = [];
+                    }
+                  }}
                   title="3D model"
                   src={`/static/viewer.html?src=${encodeURIComponent(glbUrl(blueprint.id))}&name=${encodeURIComponent(blueprint.filename)}`}
                 />
@@ -363,78 +418,140 @@ function FixPanel({ blueprint, onChange }) {
   );
 }
 
-function AskPanel({ blueprint, onConfirmed, onResult }) {
+function AssistantPanel({ blueprint, log, here, onAnswer }) {
   const [text, setText] = useState("");
-  const [answer, setAnswer] = useState(null);
-  const [error, setError] = useState("");
+  const [status, setStatus] = useState({ engine: "none" });
+  const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [heard, setHeard] = useState("");
+  const [error, setError] = useState("");
+  const [voiceOn, setVoiceOn] = useState(true);
+  const listener = useRef(null);
+  const logEnd = useRef(null);
   const rooms = blueprint.floorplan.rooms;
-  const names = rooms.map((r) => r.label || r.id);
-  const labelOf = (id) => rooms.find((r) => r.id === id)?.label || id;
+  const names = rooms.map((r) => r.label).filter(Boolean);
 
-  const examples = names.length >= 2
-    ? [`area of ${names[0]}`, `path from ${names[0]} to ${names[names.length - 1]}`, `egress from ${names[names.length - 1]}`]
-    : names.length === 1 ? [`area of ${names[0]}`] : [];
+  useEffect(() => {
+    voiceStatus().then((s) => {
+      setStatus(s);
+      listener.current = createListener(s.engine, setHeard);
+    });
+    return () => listener.current?.close();
+  }, []);
+  useEffect(() => {
+    logEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [log.length]);
 
-  async function run(question) {
-    if (!question.trim()) return;
+  const examples = [
+    names[0] ? `take me to the ${names[0].toLowerCase()}` : "what rooms are there",
+    names[1] ? `how do I get to the ${names[1].toLowerCase()}` : "describe the house",
+    "where is the nearest exit",
+    names[0] ? `how big is the ${names[0].toLowerCase()}` : "what's the total area",
+  ];
+
+  async function run(promise) {
     setBusy(true);
     setError("");
-    setAnswer(null);
     try {
-      if (!blueprint.confirmed) {
-        await confirmBlueprint(blueprint.id); // builds the room graph once
-        onConfirmed();
-      }
-      const response = await ask(blueprint.id, question);
-      setAnswer(response);
-      const r = response.result;
-      onResult(r.path || (r.room ? [r.room] : []));
+      const answer = await promise;
+      if (voiceOn) speak(answer.reply);
+      onAnswer(answer);
     } catch (e) {
       setError(e.message);
+      if (voiceOn) speak(e.message);
     } finally {
       setBusy(false);
+      setHeard("");
     }
   }
 
-  return (
-    <form className="card" onSubmit={(e) => { e.preventDefault(); run(text); }}>
-      <h2>4 · Ask about it</h2>
-      <div className="row">
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="path from kitchen to bedroom" />
-        <button type="submit" className="primary" disabled={busy || !text.trim()}>Ask</button>
-      </div>
-      {examples.length > 0 && (
-        <div className="chips">
-          {examples.map((q) => (
-            <button type="button" key={q} className="chip" onClick={() => { setText(q); run(q); }}>{q}</button>
-          ))}
-        </div>
-      )}
-      {error && <p className="error">{error}</p>}
-      {answer && <Answer answer={answer} labelOf={labelOf} />}
-    </form>
-  );
-}
+  function send(question) {
+    if (!question.trim() || busy) return;
+    setText("");
+    run(assistant(blueprint.id, question, here ? { room: here } : {}));
+  }
 
-function Answer({ answer, labelOf }) {
-  const { intent } = answer.structured_query;
-  const r = answer.result;
-  if (intent === "compute_area") {
-    return <p className="answer"><strong>{labelOf(r.room)}</strong>: {r.area_m2.toFixed(2)} m²</p>;
+  async function down(event) {
+    event.preventDefault();
+    if (busy || listening || !listener.current) return;
+    // Keep the button's pointer even if the layout moves under it.
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    setError("");
+    setHeard("");
+    try {
+      await listener.current.start();
+      setListening(true);
+    } catch (e) {
+      setError(`Microphone: ${e.message}`);
+    }
   }
-  if (r.path) {
-    return (
-      <div className="answer">
-        <p>{r.path.map(labelOf).join(" → ")}</p>
-        <p className="hint">
-          {r.hops} door{r.hops === 1 ? "" : "s"} to go through
-          {r.provisional_exits ? " · no exits marked, so end rooms are assumed to be exits" : ""}
-        </p>
+
+  async function up() {
+    if (!listening) return;
+    setListening(false);
+    const got = await listener.current.stop();
+    if (got.audio) {
+      if (got.audio.size < 1200) return setError(`Too short: hold the button while you talk.`);
+      run(assistantAudio(blueprint.id, got.audio, got.ext, here ? { room: here } : {}));
+    } else if (got.text) {
+      setHeard(got.text);
+      send(got.text);
+    } else {
+      setError("I didn't hear anything.");
+    }
+  }
+
+  const hereLabel = here ? rooms.find((r) => r.id === here)?.label || here : null;
+  return (
+    <section className="card assistant">
+      <h2>4 · Ask the assistant</h2>
+      <div className="log">
+        {log.length === 0 && (
+          <p className="hint">Hold the mic (or type) and ask: move around the 3D model, find routes and
+            exits, sizes, or fix names (&ldquo;this room is the sauna&rdquo;).</p>
+        )}
+        {log.map((a, i) => (
+          <div key={i} className="turn">
+            <p className="said">{a.text}</p>
+            <p className="reply">{a.reply}</p>
+          </div>
+        ))}
+        {listening && <p className="said live">{heard || "Listening…"}</p>}
+        {busy && !listening && <p className="said live">{heard ? `${heard} …` : "Thinking…"}</p>}
+        <div ref={logEnd} />
       </div>
-    );
-  }
-  return <pre className="answer">{JSON.stringify(r, null, 2)}</pre>;
+      <form className="row" onSubmit={(e) => { e.preventDefault(); send(text); }}>
+        <button
+          type="button"
+          className={listening ? "mic mic--on" : "mic"}
+          disabled={status.engine === "none" || busy}
+          onPointerDown={down}
+          onPointerUp={up}
+          onPointerCancel={up}
+          title="Hold to talk"
+        >
+          🎤
+        </button>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="take me to the kitchen" />
+        <button type="submit" className="primary" disabled={busy || !text.trim()}>Ask</button>
+      </form>
+      <div className="chips">
+        {examples.map((q) => (
+          <button type="button" key={q} className="chip" onClick={() => send(q)}>{q}</button>
+        ))}
+      </div>
+      {error && <p className="error">{error}</p>}
+      <p className="hint">
+        {status.engine === "whisper" && `Listening with Whisper (${status.model}) on the server. `}
+        {status.engine === "browser" && "Listening with the browser's speech recognition (for VR, install faster-whisper). "}
+        {status.engine === "none" && "No speech recognition in this browser: type instead. "}
+        {hereLabel && <>You are in <strong>{hereLabel}</strong>. </>}
+        <label className="inline">
+          <input type="checkbox" checked={voiceOn} onChange={(e) => setVoiceOn(e.target.checked)} /> speak replies
+        </label>
+      </p>
+    </section>
+  );
 }
 
 function Details({ floorplan }) {

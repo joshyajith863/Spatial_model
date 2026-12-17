@@ -22,6 +22,15 @@
     #warn { margin-top: 8px; font-size: 12px; color: #e0b341; white-space: pre-wrap; }
     #err  { margin-top: 8px; font-size: 12px; color: #ff6b6b; white-space: pre-wrap; }
     #help { position: fixed; bottom: 12px; left: 12px; z-index: 10; font-size: 12px; color: #7c828c; }
+    #voice { margin-top: 10px; padding-top: 10px; border-top: 1px solid #2a2e36; }
+    #voice form { display: flex; gap: 6px; }
+    #voice input { flex: 1; min-width: 0; padding: 7px 8px; border-radius: 6px; border: 1px solid #3a3f4a;
+                   background: #1b1e24; color: inherit; font: inherit; }
+    #btnMic { flex: 0 0 auto !important; min-width: 44px; }
+    #btnMic.on { background: #7a2430 !important; border-color: #c0394c !important; }
+    #said  { margin-top: 6px; font-size: 12px; color: #9aa0aa; }
+    #reply { margin-top: 4px; font-size: 13px; color: #cfe9e5; white-space: pre-wrap; }
+    #vhint { margin-top: 4px; font-size: 11px; color: #7c828c; }
   </style>
   <!-- Three.js vendored locally (app/static/vendor/three) so a CDN-blocked
        demo network still loads the viewer. Pin the version here. -->
@@ -53,9 +62,18 @@
     <div class="row">
       <button id="btnRoof" disabled title="Simple gable roof (assumed, not from the plan). Always on in VR unless you turn it off here.">Roof: off</button>
     </div>
+    <div id="voice" hidden>
+      <form id="voiceForm">
+        <button type="button" id="btnMic" title="Hold to talk (or hold Space). In VR: hold the grip button.">🎤</button>
+        <input id="voiceText" placeholder="take me to the kitchen" autocomplete="off" />
+      </form>
+      <div id="said"></div>
+      <div id="reply"></div>
+      <div id="vhint"></div>
+    </div>
   </div>
 
-  <div id="help">Drag to orbit · scroll to zoom · in VR: point + trigger to teleport</div>
+  <div id="help">Drag to orbit · scroll to zoom · hold Space to talk · in VR: trigger to teleport, hold grip to talk</div>
 
   <script type="module">
     import * as THREE from 'three';
@@ -121,23 +139,33 @@
 
     // ---- Model loading ------------------------------------------------------
     const loader = new GLTFLoader();
+    let onModelReady = () => {};
     let model = null;
 
     function clearModel() {
       if (model) { scene.remove(model); model = null; }
     }
 
-    function loadGLB(url, label) {
+    function loadGLB(url, label, keepView = false) {
       elErr.textContent = '';
       elMeta.textContent = `Loading ${label || 'model'}…`;
       loader.load(
         url,
         (gltf) => {
+          const previous = model ? model.position.clone() : null;
           clearModel();
           model = gltf.scene;
           scene.add(model);
           setupRoof(model);
-          frameModel(model);
+          if (keepView && previous) {
+            // Same plan, edited: keep the camera; recentre like frameModel did.
+            _box.setFromObject(model); _box.getCenter(_centre);
+            model.position.x -= _centre.x; model.position.z -= _centre.z;
+          } else {
+            frameModel(model);
+          }
+          clearRoute();
+          onModelReady();
           const info = describe(model);
           elMeta.textContent = `${label || 'Model'}\n${info}`;
         },
@@ -299,6 +327,330 @@
     const src = params.get('src');
     if (src) loadGLB(src, params.get('name') || 'Model');
     else loadGLB('/api/mesh/sample/glb', 'Sample floorplan');
+
+
+    // ---- Voice assistant ---------------------------------------------------
+    // Speech in: Whisper on the server when installed (works in a headset),
+    // else the browser's SpeechRecognition. Speech out: speechSynthesis.
+    // Commands go to /api/voice/<id>/ask with where the user stands (plan
+    // metres, from the GLB's plan_origin / anchor_<room> nodes); the answer's
+    // actions move the view.
+    const elVoice = document.getElementById('voice');
+    const elSaid = document.getElementById('said');
+    const elReply = document.getElementById('reply');
+    const elVHint = document.getElementById('vhint');
+    const btnMic = document.getElementById('btnMic');
+    const voiceText = document.getElementById('voiceText');
+    const blueprintId = ((new URLSearchParams(location.search).get('src') || '')
+      .match(/\/api\/blueprints\/([^/?]+)\/glb/) || [])[1] || null;
+    let sttEngine = 'none';
+    let listening = false;
+    let busy = false;
+    let currentRoom = null;   // set by teleports; VR also reads the head position
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const lang = (navigator.language || 'en-US').startsWith('en') ? navigator.language : 'en-US';
+
+    async function setupVoice() {
+      if (!blueprintId) return;          // the sample has no plan on the server
+      elVoice.hidden = false;
+      try {
+        const status = await (await fetch('/api/voice/status')).json();
+        sttEngine = status.stt.engine === 'whisper' ? 'whisper' : (SR ? 'browser' : 'none');
+        if (sttEngine === 'whisper') elVHint.textContent = `Voice: ${status.stt.model} on this computer` +
+          (status.llm.enabled ? ` · LLM ${status.llm.model}` : '');
+        else if (sttEngine === 'browser') elVHint.textContent = 'Voice: browser speech recognition. ' +
+          'For voice in a VR headset, install faster-whisper on the server.';
+        else elVHint.textContent = 'No speech recognition here: type commands, or install ' +
+          'faster-whisper on the server.';
+      } catch { sttEngine = SR ? 'browser' : 'none'; }
+      btnMic.disabled = sttEngine === 'none';
+    }
+
+    function planPoint(world) {
+      const origin = model && model.getObjectByName('plan_origin');
+      if (!origin) return null;
+      const o = origin.getWorldPosition(new THREE.Vector3());
+      return { x: world.x - o.x, y: -(world.z - o.z) };
+    }
+    function worldPoint(x, y, h = 0) {
+      const origin = model && model.getObjectByName('plan_origin');
+      if (!origin) return null;
+      const o = origin.getWorldPosition(new THREE.Vector3());
+      return new THREE.Vector3(o.x + x, h, o.z - y);
+    }
+    function whereAmI() {
+      // In VR (or after walking in on desktop) the head is inside the building.
+      const head = camera.getWorldPosition(new THREE.Vector3());
+      if (renderer.xr.isPresenting || head.y < 2.2) {
+        const p = planPoint(head);
+        if (p) return { here: p };
+      }
+      return currentRoom ? { room: currentRoom } : {};
+    }
+
+    // --- speaking + showing replies ---
+    function speak(text) {
+      if (!('speechSynthesis' in window) || !text) return;
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang;
+      speechSynthesis.speak(u);
+    }
+    const panelCanvas = document.createElement('canvas');
+    panelCanvas.width = 1024; panelCanvas.height = 320;
+    const panelTex = new THREE.CanvasTexture(panelCanvas);
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.3125),
+      new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, depthTest: false }));
+    panel.position.set(0, -0.28, -1.1);
+    panel.renderOrder = 999;
+    panel.visible = false;
+    camera.add(panel);
+    let panelTimer = null;
+    function showPanel(title, body, seconds = 8) {
+      const g = panelCanvas.getContext('2d');
+      g.clearRect(0, 0, 1024, 320);
+      g.fillStyle = 'rgba(20,22,26,0.88)';
+      g.beginPath(); g.roundRect(4, 4, 1016, 312, 28); g.fill();
+      g.fillStyle = '#9aa0aa'; g.font = '34px system-ui, sans-serif';
+      g.fillText(title.slice(0, 60), 36, 60);
+      g.fillStyle = '#e7f6f3'; g.font = '40px system-ui, sans-serif';
+      const words = (body || '').split(/\s+/); let line = '', y = 120;
+      for (const w of words) {
+        if (g.measureText(line + w).width > 950) { g.fillText(line, 36, y); line = ''; y += 50; if (y > 300) break; }
+        line += w + ' ';
+      }
+      if (y <= 300) g.fillText(line, 36, y);
+      panelTex.needsUpdate = true;
+      panel.visible = renderer.xr.isPresenting;
+      clearTimeout(panelTimer);
+      if (seconds) panelTimer = setTimeout(() => { panel.visible = false; }, seconds * 1000);
+    }
+    function status(said, reply) {
+      if (said !== undefined) elSaid.textContent = said;
+      if (reply !== undefined) elReply.textContent = reply;
+    }
+
+    // --- route + markers in the scene ---
+    let routeObj = null;
+    const markers = [];
+    function floorTop() {
+      const floors = model && model.getObjectByName('floors');
+      return floors ? new THREE.Box3().setFromObject(floors).max.y : 0;
+    }
+    function clearRoute() {
+      if (routeObj) { scene.remove(routeObj); routeObj = null; }
+      while (markers.length) scene.remove(markers.pop());
+    }
+    function drawRoute(points, exit) {
+      if (routeObj) { scene.remove(routeObj); routeObj = null; }
+      const lift = floorTop() + 0.07;
+      const pts = points.map(([x, y]) => worldPoint(x, y, lift)).filter(Boolean);
+      if (pts.length < 2) return;
+      const path = new THREE.CurvePath();
+      for (let i = 0; i + 1 < pts.length; i++) path.add(new THREE.LineCurve3(pts[i], pts[i + 1]));
+      routeObj = new THREE.Mesh(new THREE.TubeGeometry(path, pts.length * 16, 0.09, 8, false),
+        new THREE.MeshBasicMaterial({ color: exit ? 0xff6b4a : 0x4fd1c5 }));
+      const end = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.4, 16),
+        new THREE.MeshBasicMaterial({ color: exit ? 0xff6b4a : 0x4fd1c5 }));
+      end.position.copy(pts[pts.length - 1]).setY(lift + 0.25);
+      end.rotation.x = Math.PI;
+      routeObj.add(end);
+      scene.add(routeObj);
+      if (!renderer.xr.isPresenting) {
+        // Look down on the whole route, steeply, so walls do not hide it.
+        const box = new THREE.Box3().setFromPoints(pts);
+        const mid = box.getCenter(new THREE.Vector3());
+        const span = Math.max(box.max.x - box.min.x, box.max.z - box.min.z, 3);
+        const back = camera.position.clone().sub(mid).setY(0);
+        if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
+        back.normalize().multiplyScalar(span * 0.35 + 1);
+        playerRig.position.set(0, 0, 0);
+        controls.target.copy(mid);
+        camera.position.set(mid.x + back.x, span * 1.3 + 5, mid.z + back.z);
+        controls.update();
+      }
+    }
+    function markRooms(rooms) {
+      while (markers.length) scene.remove(markers.pop());
+      for (const id of rooms.slice(0, 20)) {
+        const a = model && model.getObjectByName('anchor_' + id);
+        if (!a) continue;
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.5, 40),
+          new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+        ring.rotation.x = -Math.PI / 2;
+        a.getWorldPosition(ring.position); ring.position.y = floorTop() + 0.03;
+        scene.add(ring); markers.push(ring);
+      }
+    }
+
+    function teleportTo(roomId) {
+      const a = model && model.getObjectByName('anchor_' + roomId);
+      if (!a) return false;
+      const p = a.getWorldPosition(new THREE.Vector3());
+      currentRoom = roomId;
+      if (renderer.xr.isPresenting) {
+        const camLocal = camera.position.clone();
+        playerRig.position.set(p.x - camLocal.x, floorTop(), p.z - camLocal.z);
+      } else {
+        // Desktop: a raised "dollhouse" view over the room, coming from where
+        // the camera already is, so the room, its doors and any route show.
+        playerRig.position.set(0, 0, 0);
+        const dir = camera.position.clone().sub(p).setY(0);
+        if (dir.lengthSq() < 1e-6) dir.set(1, 0, 1);
+        dir.normalize();
+        controls.target.set(p.x, 0.8, p.z);
+        camera.position.set(p.x + dir.x * 6, 7.5, p.z + dir.z * 6);
+        controls.update();
+      }
+      return true;
+    }
+    function topView() {
+      playerRig.position.set(0, 0, 0);
+      _box.setFromObject(model || grid); _box.getSize(_size);
+      const h = Math.max(_size.x, _size.z) * 1.25 + 3;
+      camera.position.set(0.001, h, 0.01);
+      controls.target.set(0, 0, 0);
+      controls.update();
+      if (roofNode) { roofChoice = false; applyRoof(); }
+    }
+
+    function runActions(actions) {
+      for (const a of actions || []) {
+        if (a.type === 'teleport') teleportTo(a.room);
+        else if (a.type === 'route') drawRoute(a.points || [], a.exit);
+        else if (a.type === 'highlight') markRooms(a.rooms || []);
+        else if (a.type === 'roof') { roofChoice = !!a.on; applyRoof(); }
+        else if (a.type === 'view') { if (a.mode === 'top') topView(); else document.getElementById('btnReset').click(); }
+        else if (a.type === 'reload') {
+          const src = new URLSearchParams(location.search).get('src');
+          if (src) loadGLB(src + (src.includes('?') ? '&' : '?') + 't=' + Date.now(),
+                           new URLSearchParams(location.search).get('name') || 'Model', true);
+          try { window.parent.postMessage({ type: 'spatial-copilot:changed' }, '*'); } catch {}
+        }
+      }
+    }
+
+    async function handleAnswer(answer) {
+      status(`“${answer.text}”`, answer.reply);
+      showPanel(`“${answer.text}”`, answer.reply);
+      speak(answer.reply);
+      runActions(answer.actions);
+      try { window.parent.postMessage({ type: 'spatial-copilot:answer', answer }, '*'); } catch {}
+    }
+    async function ask(text) {
+      if (!blueprintId || !text.trim() || busy) return;
+      busy = true; status(`“${text}”`, '…'); showPanel(`“${text}”`, '…', 0);
+      try {
+        const r = await fetch(`/api/voice/${blueprintId}/ask`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, ...whereAmI() }),
+        });
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.detail || r.statusText);
+        await handleAnswer(body);
+      } catch (e) { status(undefined, `Error: ${e.message}`); showPanel('Error', e.message); }
+      finally { busy = false; }
+    }
+
+    // --- listening ---
+    let micStream = null, recorder = null, chunks = [], recognition = null;
+    function pickMime() {
+      for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'])
+        if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+      return '';
+    }
+    async function startListening() {
+      if (listening || busy || sttEngine === 'none') return;
+      speechSynthesis?.cancel?.();
+      listening = true; btnMic.classList.add('on');
+      status('Listening…', ''); showPanel('Listening…', 'Let go when you are done.', 0);
+      try {
+        if (sttEngine === 'whisper') {
+          micStream = micStream || await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mime = pickMime();
+          recorder = new MediaRecorder(micStream, mime ? { mimeType: mime } : undefined);
+          chunks = [];
+          recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+          recorder.start();
+        } else {
+          recognition = new SR();
+          recognition.lang = lang; recognition.interimResults = true; recognition.maxAlternatives = 1;
+          let finalText = '';
+          recognition.onresult = (e) => {
+            let interim = '';
+            for (const r of e.results) (r.isFinal ? (finalText = r[0].transcript) : (interim = r[0].transcript));
+            status(`“${finalText || interim}”`);
+          };
+          recognition.onerror = (e) => { status(undefined, `Microphone: ${e.error}`); };
+          recognition.onend = () => { const t = finalText.trim(); recognition = null; if (t) ask(t); };
+          recognition.start();
+        }
+      } catch (e) {
+        listening = false; btnMic.classList.remove('on');
+        status('', `Microphone: ${e.message}`); showPanel('Microphone', e.message);
+      }
+    }
+    async function stopListening() {
+      if (!listening) return;
+      listening = false; btnMic.classList.remove('on');
+      if (recognition) { recognition.stop(); status('Thinking…'); return; }
+      if (!recorder) return;
+      const rec = recorder; recorder = null;
+      const blob = await new Promise((done) => {
+        rec.onstop = () => done(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
+        rec.stop();
+      });
+      if (blob.size < 1200) { status('', 'Too short — hold the button while you talk.'); panel.visible = false; return; }
+      const ext = (rec.mimeType || '').includes('mp4') ? 'mp4' : (rec.mimeType || '').includes('ogg') ? 'ogg' : 'webm';
+      const form = new FormData();
+      form.append('audio', blob, `command.${ext}`);
+      const where = whereAmI();
+      if (where.here) { form.append('x', where.here.x); form.append('y', where.here.y); }
+      if (where.room) form.append('room', where.room);
+      busy = true; status('Thinking…', ''); showPanel('Thinking…', '', 0);
+      try {
+        const r = await fetch(`/api/voice/${blueprintId}/listen`, { method: 'POST', body: form });
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.detail || r.statusText);
+        await handleAnswer(body);
+      } catch (e) { status('', e.message); showPanel('Sorry', e.message); speak(e.message); }
+      finally { busy = false; }
+    }
+
+    btnMic.addEventListener('pointerdown', (e) => { e.preventDefault(); btnMic.setPointerCapture?.(e.pointerId); startListening(); });
+    btnMic.addEventListener('pointerup', stopListening);
+    btnMic.addEventListener('pointercancel', stopListening);
+    addEventListener('keydown', (e) => {
+      if (e.code === 'Space' && !e.repeat && document.activeElement !== voiceText) { e.preventDefault(); startListening(); }
+    });
+    addEventListener('keyup', (e) => { if (e.code === 'Space' && document.activeElement !== voiceText) stopListening(); });
+    document.getElementById('voiceForm').addEventListener('submit', (e) => {
+      e.preventDefault(); const t = voiceText.value; voiceText.value = ''; ask(t);
+    });
+    // VR: hold either grip (squeeze) button to talk.
+    for (const i of [0, 1]) {
+      const c = renderer.xr.getController(i);
+      c.addEventListener('squeezestart', startListening);
+      c.addEventListener('squeezeend', stopListening);
+    }
+    renderer.xr.addEventListener('sessionstart', () => {
+      if (blueprintId) showPanel('Voice', sttEngine === 'whisper'
+        ? 'Hold the grip button and talk: "take me to the kitchen".'
+        : 'Voice in VR needs faster-whisper on the server.', 6);
+    });
+    renderer.xr.addEventListener('sessionend', () => { panel.visible = false; });
+    // The React app can send typed questions here too.
+    let queuedActions = [];
+    addEventListener('message', (e) => {
+      if (!e.data) return;
+      if (e.data.type === 'spatial-copilot:ask') ask(String(e.data.text || ''));
+      if (e.data.type === 'spatial-copilot:actions') {
+        if (model) runActions(e.data.actions); else queuedActions.push(...(e.data.actions || []));
+      }
+    });
+    onModelReady = () => { if (queuedActions.length) { const a = queuedActions; queuedActions = []; runActions(a); } };
+    setupVoice();
 
     // ---- Render loop --------------------------------------------------------
     renderer.setAnimationLoop(() => {
