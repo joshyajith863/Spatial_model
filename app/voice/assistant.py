@@ -30,11 +30,13 @@ from app.models import NormalizedFloorplan
 
 INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "where_am_i",
            "where_is", "list_rooms", "count_rooms", "room_info", "describe_plan", "roof",
-           "view", "correction", "undo", "help", "unknown")
+           "view", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
+           "unknown")
 
 HELP = ("You can say: take me to the kitchen; how do I get to the bedroom; how big is this "
         "room; where is the nearest exit; what rooms are there; tell me about the hall; "
-        "show or hide the roof; or fix the plan, like: this room is the sauna.")
+        "show or hide the roof; how bright is the kitchen; is the bedroom well ventilated; "
+        "which rooms are dark; or fix the plan, like: this room is the sauna.")
 
 
 @dataclass
@@ -77,6 +79,19 @@ _RULES: list[tuple[str, str]] = [
                    r"what is this room|where are we)$"),
     ("find_path", r"^(?:show me |find |what is |what's )?(?:the )?(?:path|route|way)\s+from\s+"
                   + _THE + r"(?P<a>.+?)\s+to\s+" + _THE + r"(?P<b>.+)$"),
+    ("dark_rooms", r"^(?:which|what) rooms? (?:are|is) (?:too )?(?:dark|dim|gloomy|stuffy|"
+                   r"badly ventilated|poorly ventilated)|^(?:any|are there(?: any)?) "
+                   r"(?:dark|stuffy) rooms|^(?:what are )?(?:the )?(?:daylight|light|"
+                   r"ventilation) (?:problems|issues)$"),
+    ("daylight", r"^(?:how (?:bright|dark|light|sunny) is|is there enough (?:day)?light in|"
+                 r"(?:what is |what's )?(?:the )?(?:daylight|light|illumination|lux|daylight "
+                 r"factor)(?: level)?s? (?:in|of|for))\s+" + _THE + r"(?P<r>.+?)\??$"),
+    ("daylight", r"^is\s+" + _THE + r"(?P<r>.+?)\s+(?:bright|dark|well lit|light) enough\??$"),
+    ("ventilation", r"^(?:is|how well is|how airy is|how is)\s+" + _THE + r"(?P<r>.+?)\s*"
+                    r"(?:well |properly |naturally )?(?:ventilated|aired|airy|ventilation)?\??$"
+                    r"(?<=ventilated)|^(?:how airy is|what about the (?:air|ventilation) in|"
+                    r"(?:what is |what's )?(?:the )?(?:ventilation|air ?flow|fresh air) (?:in|of|"
+                    r"for))\s+" + _THE + r"(?P<r2>.+?)\??$"),
     ("find_path", r"^how (?:do|can|would) (?:i|we|you) (?:get|go|walk) from\s+" + _THE
                   + r"(?P<a>.+?)\s+to\s+" + _THE + r"(?P<b>.+)$"),
     ("check_egress", r"^(?:(?:show me |find |where is |where's |what is |what's )?(?:the )?"
@@ -312,6 +327,7 @@ class Context:
     here_point: tuple[float, float] | None = None
     correct: Callable[[str], dict] | None = None   # applies a correction; returns a summary
     undo: Callable[[], dict] | None = None
+    environment: dict | None = None    # this floor's light & air report, once run
 
 
 def _resolve(ctx: Context, ref: str | None) -> str:
@@ -365,6 +381,8 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
     if intent == "help":
         return Reply(HELP, intent)
 
+    if intent in ("daylight", "ventilation", "dark_rooms"):
+        return _environment_answer(intent, slots, ctx)
     if intent == "undo":
         if ctx.undo is None:
             return Reply("There's nothing to undo here.", intent)
@@ -569,3 +587,70 @@ def _here_words(text: str, ctx: Context) -> str:
     if not ctx.here:
         return text
     return re.sub(r"\b(?:this room|the room i'?m in|here)\b", ctx.here, text, flags=re.I)
+
+
+# --- light & air (answers from the last analysis) ---------------------------------
+
+def _env_rooms(ctx: Context) -> dict[str, dict]:
+    env = ctx.environment or {}
+    levels = env.get("levels") or []
+    return {r["room_id"]: r for r in (levels[0]["rooms"] if levels else [])}
+
+
+def _environment_answer(intent: str, slots: dict, ctx: Context) -> Reply:
+    rooms = _env_rooms(ctx)
+    if not rooms:
+        return Reply(reply="I haven't worked out the light and air yet. Run Light and air "
+                           "on the plan first, then ask me again.", intent=intent)
+    if intent == "dark_rooms":
+        dark = [r for r in rooms.values()
+                if r["daylight"]["status"] in ("too dark", "slightly low")
+                or (r["daylight"]["status"] == "no window" and r["daylight"]["target_df"])]
+        stuffy = [r for r in rooms.values()
+                  if r.get("ventilation", {}).get("status") in ("poor", "windows do not open")]
+        name = lambda r: _spoken(ctx.fp, r["room_id"])  # noqa: E731
+        parts = []
+        parts.append(f"Too dark: {_list_names([name(r) for r in dark])}." if dark
+                     else "Every living space gets enough daylight.")
+        if stuffy:
+            parts.append(f"Poorly ventilated: {_list_names([name(r) for r in stuffy])}.")
+        return Reply(reply=" ".join(parts), intent=intent,
+                     result={"dark": [r["room_id"] for r in dark],
+                             "stuffy": [r["room_id"] for r in stuffy]})
+    room_id = _resolve(ctx, slots.get("r") or slots.get("r2"))
+    room = rooms.get(room_id)
+    spoken = _spoken(ctx.fp, room_id)
+    if room is None:
+        return Reply(reply=f"I have no light and air figures for {spoken}; run the analysis "
+                           "again.", intent=intent)
+    if intent == "daylight":
+        d = room["daylight"]
+        verdict = {
+            "meets target": "that's bright enough",
+            "slightly low": "a little under what it should get",
+            "too dark": "that's too dark",
+            "no window": "it has no window",
+            "borrowed light": "it has no window, so that light comes in from next door",
+            "no target": "there's no target for that kind of room",
+        }.get(d["status"], d["status"])
+        target = f" against a target of {d['target_df']:g} percent" if d.get("target_df") else ""
+        text = (f"{spoken.capitalize()} averages a {d['avg_df']:.1f} percent daylight factor, about "
+                f"{d['avg_lux']} lux on a dull day{target}; {verdict}.")
+        return Reply(reply=text, intent=intent, result={"room": room_id, "daylight": d},
+                     actions=[{"type": "highlight", "rooms": [room_id]}])
+    v = room.get("ventilation") or {}
+    status = v.get("status", "")
+    if status == "windows do not open":
+        text = f"{spoken.capitalize()} has windows, but none of them open, so it gets no fresh air from outside."
+    elif status in ("no openable window", "needs extract fan"):
+        text = f"{spoken.capitalize()} has no window that opens" + (
+            "; it needs an extract fan." if status == "needs extract fan" else ".")
+    else:
+        how = {"cross": "air crosses the room between windows on different sides",
+               "through": f"air flows through to {v.get('via_label') or 'the next room'}",
+               "single-sided": "windows on one side only",
+               "stack": "air rises up the stairwell"}.get(v.get("mode"), v.get("mode", ""))
+        text = (f"{spoken.capitalize()} gets about {v.get('ach', 0):g} air changes an hour with the "
+                f"windows open, {how}. That's {status}.")
+    return Reply(reply=text, intent=intent, result={"room": room_id, "ventilation": v},
+                 actions=[{"type": "highlight", "rooms": [room_id]}])

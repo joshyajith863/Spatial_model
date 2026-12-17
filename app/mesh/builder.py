@@ -256,11 +256,13 @@ def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
     cuts = []
     top = max(0.0, opts.wall_height_m)
     for opening in _anchored_openings(floorplan, opts):
+        # Heights from the source (IFC) when it has them, else the defaults.
         if opening.kind == "door":
-            z0, z1 = 0.0, min(opts.door_height_m, top)
+            z0, z1 = 0.0, min(opening.head_m or opts.door_height_m, top)
         else:
-            z0 = min(opts.window_sill_m, top)
-            z1 = min(opts.window_head_m, top)
+            sill = opening.sill_m if opening.sill_m is not None else opts.window_sill_m
+            z0 = min(sill, top)
+            z1 = min(opening.head_m or opts.window_head_m, top)
         if z1 - z0 <= 1e-3:
             continue
         footprint = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts))
@@ -519,6 +521,166 @@ def build_glb(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None) -
         wall_area_m2=round(wall_area, 3), floor_area_m2=round(floor_area, 3),
         warnings=warnings,
     )
+
+
+# --- Buildings: several storeys stacked -------------------------------------
+@dataclass
+class LevelInput:
+    """One storey for `build_building_scene`: a plan already moved into the
+    building's coordinates (level offsets applied), and its height."""
+
+    floorplan: NormalizedFloorplan
+    elevation_m: float
+    height_m: float
+    name: str = ""
+
+
+def _stair_mesh(stair, floorplan: NormalizedFloorplan, rise_m: float) -> trimesh.Trimesh | None:
+    """A straight flight of boxes climbing `rise_m` along the stair's long side.
+
+    Plans do not say which end is the bottom: it is taken to be the end nearer
+    a door of the level (people enter a flight at its foot).
+    """
+    pts = np.array([(p.x, p.y) for p in stair.polygon], dtype=float)
+    if len(pts) < 4 or rise_m <= 0:
+        return None
+    rect = Polygon(pts).minimum_rotated_rectangle
+    c = np.array(rect.exterior.coords[:4])
+    e1, e2 = c[1] - c[0], c[2] - c[1]
+    if np.hypot(*e1) >= np.hypot(*e2):
+        a, b, across = (c[0] + c[3]) / 2, (c[1] + c[2]) / 2, float(np.hypot(*e2))
+    else:
+        a, b, across = (c[0] + c[1]) / 2, (c[3] + c[2]) / 2, float(np.hypot(*e1))
+    doors = [((o.start.x + o.end.x) / 2, (o.start.y + o.end.y) / 2)
+             for o in floorplan.openings if o.kind == "door"]
+    if doors:
+        da = min(np.hypot(*(a - d)) for d in doors)
+        db = min(np.hypot(*(b - d)) for d in doors)
+        if db < da:
+            a, b = b, a
+    length = float(np.hypot(*(b - a)))
+    if length < 0.3:
+        return None
+    u = (b - a) / length
+    n = np.array([-u[1], u[0]])
+    steps = max(2, int(stair.treads or round(rise_m / 0.18)))
+    run, rise = length / steps, rise_m / steps
+    boxes = []
+    for i in range(steps):
+        p0 = a + u * (i * run)
+        p1 = a + u * ((i + 1) * run)
+        corners = [p0 - n * across / 2, p1 - n * across / 2, p1 + n * across / 2, p0 + n * across / 2]
+        step = trimesh.creation.extrude_polygon(Polygon(corners), rise * (i + 1))
+        step.apply_transform(_TO_WORLD)
+        boxes.append(step)
+    return _combine(boxes)
+
+
+def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = None):
+    """Stack storeys into one scene.
+
+    Every level gets its walls (full storey height, so they meet the slab
+    above), its floor slab with holes over the stairs of the level below, and
+    a flight of steps up to the next floor. The roof, and the ceiling when
+    asked, go on the top storey only; between storeys the next floor's slab is
+    the ceiling. Node names carry the level ("L1_walls", "L1_anchor_room_3",
+    "L1_plan_origin") so the viewer can show or hide storeys; the top
+    storey's ceiling and roof keep their plain names ("ceiling", "roof").
+    """
+    from dataclasses import replace
+
+    opts = opts or MeshOptions()
+    _validate(opts)
+    if not levels:
+        raise ValueError("A building needs at least one level.")
+    warnings: list[str] = []
+    placed = []  # (index, name, mesh, rgba)
+    anchors = []  # (name, x, y, elevation)
+    top_index = max(range(len(levels)), key=lambda i: levels[i].elevation_m)
+
+    for i, level in enumerate(levels):
+        fp = level.floorplan
+        level_opts = replace(opts, wall_height_m=max(level.height_m, 0.5))
+        wall_geom, floor_geom = _plan_geometry(fp, level_opts)
+        lift = [0.0, level.elevation_m, 0.0]
+
+        walls = _combine(_wall_meshes(fp, wall_geom, level_opts))
+        if walls is not None:
+            walls.apply_translation(lift)
+            placed.append((i, f"L{i}_walls", walls, [0.82, 0.82, 0.85, 1.0]))
+
+        if floor_geom is not None and opts.include_floors:
+            below = [lv for lv in levels if lv.elevation_m < level.elevation_m - 0.5]
+            if below:
+                under = max(below, key=lambda lv: lv.elevation_m)
+                voids = [Polygon([(p.x, p.y) for p in st.polygon]).buffer(0.05)
+                         for st in under.floorplan.stairs if len(st.polygon) >= 3]
+                if voids:
+                    floor_geom = floor_geom.difference(unary_union(voids))
+            floors = _combine(_extrude_to_world(floor_geom, opts.slab_m))
+            if floors is not None:
+                floors.apply_translation(lift)
+                placed.append((i, f"L{i}_floors", floors, [0.62, 0.52, 0.42, 1.0]))
+
+        above = [lv for lv in levels if lv.elevation_m > level.elevation_m + 0.5]
+        rise = (min(lv.elevation_m for lv in above) - level.elevation_m) if above else level.height_m
+        flights = [_stair_mesh(st, fp, rise) for st in fp.stairs]
+        stairs = _combine([m for m in flights if m is not None])
+        if stairs is not None:
+            stairs.apply_translation(lift)
+            placed.append((i, f"L{i}_stairs", stairs, [0.70, 0.62, 0.52, 1.0]))
+
+        if i == top_index:
+            if opts.include_roof:
+                roof = _roof_mesh(wall_geom, floor_geom, level_opts)
+                if roof is not None:
+                    roof.apply_translation(lift)
+                    placed.append((i, "roof", roof, [0.55, 0.22, 0.16, 1.0]))
+            if opts.include_ceiling and floor_geom is not None:
+                ceiling = _combine(_extrude_to_world(floor_geom, opts.slab_m))
+                if ceiling is not None:
+                    ceiling.apply_translation([0.0, level.elevation_m + level_opts.wall_height_m, 0.0])
+                    placed.append((i, "ceiling", ceiling, [0.9, 0.9, 0.9, 1.0]))
+
+        anchors.append((f"L{i}_plan_origin", 0.0, 0.0, level.elevation_m))
+        for room in fp.rooms:
+            if len(room.polygon) < 3:
+                continue
+            try:
+                from app.voice.assistant import _inside_point
+
+                x, y = _inside_point(room)
+            except Exception:  # noqa: BLE001
+                continue
+            anchors.append((f"L{i}_anchor_{room.id}", x, y, level.elevation_m))
+
+    if not placed:
+        raise ValueError("Nothing to extrude: the levels have no walls and no rooms.")
+
+    # One shift for the whole building, so the storeys stay stacked: centred
+    # on x/z, ground floor at y = 0.
+    ground = [m for i, name, m, _ in placed if name.startswith("L") and
+              levels[i].elevation_m == min(lv.elevation_m for lv in levels)]
+    shift = _centre_shift([m for _, _, m, _ in placed])
+    shift[1] = -min(float(m.bounds[0][1]) for m in ground) if ground else 0.0
+    scene = trimesh.Scene()
+    for _i, name, mesh, rgba in placed:
+        mesh.apply_translation(shift)
+        _paint(mesh, rgba)
+        scene.add_geometry(mesh, node_name=name, geom_name=name)
+    if opts.include_anchors:
+        for name, x, y, elevation in anchors:
+            matrix = np.eye(4)
+            matrix[:3, 3] = [x + shift[0], elevation + shift[1], -y + shift[2]]
+            scene.graph.update(frame_to=name, frame_from=scene.graph.base_frame, matrix=matrix)
+    if opts.include_roof:
+        warnings.append(f"Roof: a simple {opts.roof_pitch_deg:g}° gable over the top storey (assumed).")
+    return scene, warnings
+
+
+def build_building_glb(levels: list[LevelInput], opts: MeshOptions | None = None) -> bytes:
+    scene, _warnings = build_building_scene(levels, opts)
+    return bytes(scene.export(file_type="glb"))
 
 
 # --- A tiny hand-authored sample so the VR viewer is demoable with no upload. ---

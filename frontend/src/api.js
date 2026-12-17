@@ -100,3 +100,43 @@ export function assistantAudio(id, audio, ext, where = {}) {
   if (where.room) form.append("room", where.room);
   return request(`/api/voice/${id}/listen`, { method: "POST", body: form });
 }
+
+// --- Buildings: several floors stacked ---------------------------------------
+export function uploadIfc(file) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return request("/api/buildings/ifc", { method: "POST", body: form });
+}
+
+export function createBuilding(name, blueprintIds) {
+  return postJson("/api/buildings", { name, blueprint_ids: blueprintIds });
+}
+
+export function addLevel(buildingId, blueprintId) {
+  return postJson(`/api/buildings/${buildingId}/levels`, { blueprint_id: blueprintId });
+}
+
+export function splitBlueprint(id) {
+  return request(`/api/buildings/split/${id}`, { method: "POST" });
+}
+
+export function editLevel(buildingId, index, changes) {
+  return request(`/api/buildings/${buildingId}/levels/${index}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+}
+
+export function buildingGlbUrl(id) {
+  return `/api/buildings/${id}/glb`;
+}
+
+export function buildingStatus() {
+  return request("/api/buildings/status");
+}
+
+// --- Daylight and ventilation -----------------------------------------------
+export function environment(scope, id, options) {
+  return postJson(`/api/environment/${scope}/${id}`, options);
+}

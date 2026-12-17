@@ -559,6 +559,59 @@ Requires window openings (any parser that found windows: DXF, OpenCV or YOLO).
 
 ---
 
+## Buildings (`/api/buildings`)
+
+A building is a stack of blueprints, one per floor. Every level is also an ordinary
+blueprint (plan, corrections, voice) under its own id.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/buildings/status` | `{ifc: bool, radiance: {...}}` — which optional pieces are installed |
+| `POST` | `/api/buildings/ifc` | multipart `file` (`.ifc`): one level per storey with doors; returns the building |
+| `POST` | `/api/buildings` | `{name, blueprint_ids: [...]}` bottom first; upper floors auto-aligned (stairs over stairs, else outlines) |
+| `POST` | `/api/buildings/split/{blueprint_id}` | a sheet with several floors side by side → one level each |
+| `GET` | `/api/buildings/{id}?full=` | levels `{blueprint_id, name, elevation_m, height_m, offset{x,y}}`, `warnings`, `latitude`, `north_offset_deg`; `full=1` adds each floor plan |
+| `POST` | `/api/buildings/{id}/levels` | `{blueprint_id, height_m?, name?, align?}` adds a floor on top |
+| `PATCH` | `/api/buildings/{id}/levels/{i}` | `{name?, elevation_m?, height_m?, offset_x?, offset_y?}`; raising a floor or making it taller lifts the floors above |
+| `DELETE` | `/api/buildings/{id}/levels/{i}` | removes a floor; the floors above come down |
+| `GET` | `/api/buildings/{id}/glb?roof=&ceiling=` | all floors in one GLB; nodes `L{i}_walls`, `L{i}_floors`, `L{i}_stairs`, `L{i}_plan_origin`, `L{i}_anchor_<room>`, and `roof`/`ceiling` on the top floor |
+
+## Light & air (`/api/environment`)
+
+`POST /api/environment/blueprint/{id}` (one floor) or `POST /api/environment/building/{id}`
+(every floor; stack ventilation through the stairs). Body, all optional:
+
+```json
+{"latitude": 10.0, "north_offset_deg": 0, "climate": "warm_humid|composite|hot_dry|cold",
+ "sky_lux": 10000, "wind_mps": 2, "delta_t_k": 3, "openable_fraction": 0.5,
+ "glazing_factor": 0.6, "grid_m": 0.5, "storey_height_m": 2.7,
+ "engine": "auto|builtin|radiance", "quality": "fast|accurate"}
+```
+
+Response:
+
+```json
+{"engine": "radiance", "sky_lux": 10000, "climate": "composite",
+ "levels": [{"index": 0, "name": "Ground floor", "elevation_m": 0, "offset": [0, 0],
+             "grid_m": 0.5, "points": [[x, y, daylight_factor_percent], ...],
+             "rooms": [{"room_id": "room_3", "name": "Kitchen", "floor_area_m2": 12.1,
+                        "window_area_m2": 2.4, "openable_area_m2": 1.2, "window_to_floor": 0.2,
+                        "sectors": ["S"],
+                        "daylight": {"avg_df": 1.6, "min_df": 0.4, "avg_lux": 160,
+                                     "target_df": 2, "status": "slightly low", ...},
+                        "ventilation": {"mode": "cross|through|single-sided|stack|none",
+                                        "ach": 6.2, "airflow_m3h": 180, "status": "good", ...}}],
+             "windows": [...]}],
+ "stack": {...} | null, "flows": [{"level": 0, "kind": "cross|through|stack", ...}],
+ "findings": [{"severity": "warning|info", "category": "...", "level": 0,
+               "room_id": "...", "message": "..."}],
+ "notes": ["..."], "basis": ["..."]}
+```
+
+Points are in the floor's building coordinates; subtract `offset` for the blueprint's own
+plan. `GET /api/environment/status` tells whether Radiance is installed. The last report
+is kept per blueprint, and the voice assistant answers light and air questions from it.
+
 ## Static assets (`/static`)
 
 Mounted from `app/static/`. Notable paths:

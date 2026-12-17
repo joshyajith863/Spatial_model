@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { dfColor, LEGEND_GRADIENT } from "./daylight.js";
 
 // Top-down drawing of a NormalizedFloorplan (metres, y-up) as SVG.
 // Walls use their measured thickness, doors are green, windows blue, stairs
@@ -36,7 +37,9 @@ function treadLines(stair) {
   });
 }
 
-export default function PlanView({ floorplan, highlight = [] }) {
+// `heat` (optional): a level of the daylight report, { points: [[x, y, df]],
+// grid_m, offset: [dx, dy] } - drawn as coloured tiles under the walls.
+export default function PlanView({ floorplan, highlight = [], heat = null }) {
   const [hover, setHover] = useState(null);
 
   const view = useMemo(() => {
@@ -83,6 +86,14 @@ export default function PlanView({ floorplan, highlight = [] }) {
               onMouseLeave={() => setHover(null)}
             />
           ))}
+          {heat && (heat.points || []).map(([x, y, df], i) => {
+            const g = (heat.grid_m || 0.5) * 0.96;
+            const [dx, dy] = heat.offset || [0, 0];
+            return (
+              <rect key={`h${i}`} x={x - dx - g / 2} y={y - dy - g / 2} width={g} height={g}
+                    fill={dfColor(df)} className="heat"><title>{`${df.toFixed(1)}% daylight`}</title></rect>
+            );
+          })}
           {(floorplan.stairs || []).map((st, i) => (
             <g key={`stair-${i}`} className="stair">
               <title>{`stair ${i} · ${st.treads} treads · ${st.tread_depth_m.toFixed(2)} m deep · ${st.width_m.toFixed(2)} m wide`}</title>
@@ -136,6 +147,12 @@ export default function PlanView({ floorplan, highlight = [] }) {
         )}
         <span><i className="swatch swatch--unsure" /> unsure (low confidence)</span>
         {highlight.length > 0 && <span><i className="swatch swatch--route" /> route</span>}
+        {heat && (
+          <span className="heat-legend">
+            daylight factor <i className="heat-bar" style={{ background: LEGEND_GRADIENT }} />
+            <span className="hint">0 · 1 · 2 · 3 · 5%+</span>
+          </span>
+        )}
       </div>
     </div>
   );

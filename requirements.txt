@@ -17,6 +17,13 @@ ezdxf                     # DXF ingestion (app/parsers/dxf_parser.py)
 # First use downloads the Whisper model (base.en, ~140 MB).
 # faster-whisper
 
+# --- Buildings and light & air (optional) --------------------------------
+# IFC import (every storey of a Revit/ArchiCAD model at once).
+# ifcopenshell
+# Radiance ray-traced daylight; ships the Radiance programs. Without it the
+# built-in daylight formulas are used.
+# pyradiance
+
 # --- 3D mesh / GLB export (app/mesh/builder.py) -----------------------
 # manifold3d is optional - trimesh uses it for faster/robust booleans when present.
 trimesh

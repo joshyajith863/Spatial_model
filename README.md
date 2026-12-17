@@ -190,6 +190,49 @@ How it fits together:
   anything but `localhost`, the same as WebXR (see *Running on your local network*). Allow the
   microphone once before entering VR: the permission prompt can hide behind the headset view.
 
+## Floors and buildings
+
+A house with several floors is a **building**: one plan per floor, stacked.
+
+- **IFC** (`.ifc`, from Revit, ArchiCAD and similar): every storey comes in at once, with real
+  heights, window sills and heads, fixed or opening windows, stairs, and the site latitude.
+  Needs `pip install ifcopenshell`.
+- **One plan per floor** (DXF or image): open the ground floor, then *Floors → Add floor*
+  with the plan of the floor above. It is placed stairs over stairs; failing that, the
+  outlines are lined up. Heights and a fine x/y shift can be changed per floor.
+- **Several floors on one sheet**: the upload says so; *Split into floors* cuts the sheet
+  into one plan per floor and stacks them.
+
+A two-storey example is in `data/samples/Duplex_Apartment.ifc` (the *Duplex Apartment*
+BIM sample model, a widely used open IFC test file: two mirrored flats over two floors).
+
+The 3D view shows the whole building; the floor buttons cut it away above a floor so you
+can look in. In VR you teleport up the stairs. Voice commands work on the floor you are on.
+
+## Light & air
+
+*Light & air* works out, for every room on every floor:
+
+- **Daylight**: the daylight factor on a 0.5 m grid at desk height under an overcast sky,
+  drawn as a heat map on the 2D plan and on the floors in 3D/VR, with the average in lux
+  and a verdict against BS 8206-2 / EN 17037 style targets (kitchen 2%, living 1.5%,
+  bedroom 1%). Two engines:
+  - *Formulas* (always there, instant): sky component from each window plus the BRE
+    split-flux inter-reflected component. Good for comparing rooms; misses light borrowed
+    from other rooms.
+  - *Radiance ray tracing* (`pip install pyradiance`, about 15 s a floor): the real
+    lighting simulation engine behind Ladybug/Honeybee, on a model built from the plan.
+- **Ventilation**: air changes per hour with windows open (CIBSE AM10 / BS 5925): cross
+  ventilation between windows on different sides, through-flow via a door, single-sided,
+  and stack ventilation up the stairwell between floors; window area against the National
+  Building Code of India share for the climate (1/6 warm-humid ... 1/12 cold). Fixed glazing
+  counts for light but not for air; rooms without an opening window are told to fit a fan.
+
+Set *North* (degrees clockwise from the top of the drawing) for the window directions to
+be right. The results are estimates for comparing options, not a compliance certificate.
+Ask the voice assistant: *how bright is the kitchen*, *is bedroom 1 well ventilated*,
+*which rooms are dark*.
+
 ## Academic Foundations
 
 - **Perception** — *CubiCasa5K* (Kalervo et al., 2021)

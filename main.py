@@ -721,6 +721,13 @@ def serve(*, host: str = "0.0.0.0", port: int = 8000, reload: bool = False,
         print(f"  voice  : Whisper {stt.model_name()} on this computer (works in VR)")
     else:
         print("  voice  : browser speech (Chrome/Edge); for VR: pip install faster-whisper")
+    from app.analysis import radiance
+    from app.parsers.ifc_parser import ifc_available
+
+    print("  light  : " + ("Radiance ray tracing" if radiance.available()
+                           else "built-in daylight formulas; ray tracing: pip install pyradiance"))
+    print("  ifc    : " + ("BIM import on" if ifc_available()
+                           else "off (multi-storey BIM files: pip install ifcopenshell)"))
     print(f"\n  host={host} port={port} reload={reload} scheme={scheme}")
     if not ssl_certfile:
         print("  phones need HTTPS for WebXR: pass --certfile cert.pem --keyfile key.pem")

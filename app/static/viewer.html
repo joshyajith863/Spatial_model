@@ -31,6 +31,14 @@
     #said  { margin-top: 6px; font-size: 12px; color: #9aa0aa; }
     #reply { margin-top: 4px; font-size: 13px; color: #cfe9e5; white-space: pre-wrap; }
     #vhint { margin-top: 4px; font-size: 11px; color: #7c828c; }
+    #floors button.on, #btnEnv.on { background: #1f4f4a; border-color: #4fd1c5; }
+    #legend { position: fixed; right: 12px; bottom: 12px; z-index: 10; width: 230px;
+              background: rgba(20,22,26,.85); border: 1px solid #2a2e36; border-radius: 8px;
+              padding: 10px 12px; font-size: 12px; color: #c9ced6; }
+    #legend .bar { height: 12px; border-radius: 3px; margin: 6px 0 2px; }
+    #legend .ticks { display: flex; justify-content: space-between; color: #9aa0aa; font-size: 11px; }
+    #legend .air { margin-top: 8px; color: #9aa0aa; font-size: 11px; line-height: 1.5; }
+    #legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 4px; }
   </style>
   <!-- Three.js vendored locally (app/static/vendor/three) so a CDN-blocked
        demo network still loads the viewer. Pin the version here. -->
@@ -61,7 +69,9 @@
     </div>
     <div class="row">
       <button id="btnRoof" disabled title="Simple gable roof (assumed, not from the plan). Always on in VR unless you turn it off here.">Roof: off</button>
+      <button id="btnEnv" hidden title="Daylight on the floors and airflow arrows">Light &amp; air: on</button>
     </div>
+    <div class="row" id="floors" hidden></div>
     <div id="voice" hidden>
       <form id="voiceForm">
         <button type="button" id="btnMic" title="Hold to talk (or hold Space). In VR: hold the grip button.">🎤</button>
@@ -71,6 +81,14 @@
       <div id="reply"></div>
       <div id="vhint"></div>
     </div>
+  </div>
+
+  <div id="legend" hidden>
+    <b>Daylight factor</b> <span id="legendSky"></span>
+    <div class="bar" id="legendBar"></div>
+    <div class="ticks"><span>0%</span><span>1%</span><span>2%</span><span>3%</span><span>5%+</span></div>
+    <div class="air"><i style="background:#7fd6ff"></i>cross breeze &nbsp; <i style="background:#b9a7ff"></i>through a door<br>
+      <i style="background:#ff9f6b"></i>warm air up the stairs</div>
   </div>
 
   <div id="help">Drag to orbit · scroll to zoom · hold Space to talk · in VR: trigger to teleport, hold grip to talk</div>
@@ -85,6 +103,16 @@
     const elMeta = document.getElementById('meta');
     const elWarn = document.getElementById('warn');
     const elErr  = document.getElementById('err');
+
+    // A building (?src=/api/buildings/<id>/glb) has one blueprint per floor:
+    // ?bps=<id0>,<id1>... (bottom up) and ?levels=<name0>|<name1>...; its GLB
+    // nodes carry the level ("L1_walls", "L1_anchor_room_3", "L1_plan_origin").
+    const query = new URLSearchParams(location.search);
+    const buildingId = ((query.get('src') || '').match(/\/api\/buildings\/([^/?]+)\/glb/) || [])[1] || null;
+    const levelBps = (query.get('bps') || '').split(',').filter(Boolean);
+    const levelNames = (query.get('levels') || '').split('|').filter(Boolean);
+    let currentLevel = Number(query.get('level') || 0);
+    let shownUpTo = null;     // desktop cutaway: floors above this one hidden (null = all)
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x14161a);
@@ -170,6 +198,8 @@
             frameModel(model);
           }
           clearRoute();
+          setupFloors();
+          if (envReport) drawEnvironment(envReport);
           onModelReady();
           const info = describe(model);
           elMeta.textContent = `${label || 'Model'}\n${info}`;
@@ -194,6 +224,81 @@
       const size = box.getSize(new THREE.Vector3());
       return `${meshes} mesh · ${Math.round(tris)} tris\n` +
              `footprint ${size.x.toFixed(1)} × ${size.z.toFixed(1)} m · height ${size.y.toFixed(1)} m`;
+    }
+
+    // A node of the floor being used ("L1_anchor_room_3"), or the plain one.
+    function node(name, level = currentLevel) {
+      if (!model) return null;
+      return (buildingId && model.getObjectByName(`L${level}_${name}`)) || model.getObjectByName(name);
+    }
+    function levelCount() {
+      let n = 0;
+      while (buildingId && model && model.getObjectByName(`L${n}_plan_origin`)) n++;
+      return n;
+    }
+    function levelY(i) {
+      const o = model && model.getObjectByName(`L${i}_plan_origin`);
+      return o ? o.getWorldPosition(new THREE.Vector3()).y : 0;
+    }
+    function levelAt(y) {
+      let best = 0, bestY = -Infinity;
+      for (let i = 0; i < levelCount(); i++) {
+        const ly = levelY(i);
+        if (ly <= y + 0.4 && ly > bestY) { best = i; bestY = ly; }
+      }
+      return best;
+    }
+    function levelOf(obj) {
+      for (let o = obj; o; o = o.parent) {
+        if (o.userData && o.userData.level !== undefined) return o.userData.level;
+        const m = /^L(\d+)_/.exec(o.name || '');
+        if (m) return Number(m[1]);
+      }
+      return null;
+    }
+    function cutaway() {
+      return buildingId && !presenting() && shownUpTo !== null && shownUpTo < levelCount() - 1;
+    }
+    function applyLevels() {
+      if (!model) return;
+      const hide = (obj) => { const l = levelOf(obj); return cutaway() && l !== null && l > shownUpTo; };
+      for (const child of model.children) child.visible = !hide(child);
+      for (const child of envGroup.children) child.visible = envOn && !hide(child);
+      applyRoof();
+      document.querySelectorAll('#floors button').forEach((b) => {
+        const i = b.dataset.level === 'all' ? null : Number(b.dataset.level);
+        b.classList.toggle('on', i === shownUpTo || (i === null && shownUpTo === null));
+      });
+    }
+    function setLevel(index, tell = true) {
+      const n = levelCount();
+      if (!n) return;
+      currentLevel = Math.max(0, Math.min(n - 1, index));
+      shownUpTo = currentLevel === n - 1 ? null : currentLevel;
+      applyLevels();
+      if (tell) try { window.parent.postMessage({ type: 'spatial-copilot:level', index: currentLevel }, '*'); } catch {}
+    }
+    function setupFloors() {
+      const box = document.getElementById('floors');
+      const n = levelCount();
+      box.hidden = n < 2;
+      box.innerHTML = '';
+      if (n < 2) return;
+      const all = document.createElement('button');
+      all.textContent = 'All floors'; all.dataset.level = 'all';
+      all.onclick = () => { shownUpTo = null; applyLevels(); };
+      box.appendChild(all);
+      for (let i = 0; i < n; i++) {
+        const b = document.createElement('button');
+        b.textContent = levelNames[i] || `Floor ${i}`; b.dataset.level = String(i);
+        b.title = 'Show this floor and the ones below it';
+        b.onclick = () => setLevel(i);
+        box.appendChild(b);
+      }
+      currentLevel = Math.min(currentLevel, n - 1);
+      // Open on the whole building unless a floor was asked for (?level=).
+      shownUpTo = query.has('level') && currentLevel < n - 1 ? currentLevel : null;
+      applyLevels();
     }
 
     // Frame the model: put its centre at origin and set orbit target to its middle.
@@ -233,29 +338,36 @@
       return controller;
     }
 
+    // Where the controller points: any floor slab or stair of the building
+    // (so you can step onto the next storey), else the ground.
+    function aimHit(controller) {
+      tempMatrix.identity().extractRotation(controller.matrixWorld);
+      raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+      raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+      const targets = [floorPlane];
+      if (model) model.traverse((o) => {
+        if (o.isMesh && o.visible && /(^|_)(floors|stairs)$/.test(o.name || o.parent?.name || '')) targets.push(o);
+      });
+      return raycaster.intersectObjects(targets, false)[0];
+    }
+
     // Continuously aim the reticle while in VR.
     function updateAim() {
       if (!renderer.xr.isPresenting) { reticle.visible = false; return; }
       const controller = renderer.xr.getController(0);
-      tempMatrix.identity().extractRotation(controller.matrixWorld);
-      raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
-      raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
-      const hit = raycaster.intersectObject(floorPlane, false)[0];
+      const hit = aimHit(controller);
       if (hit) { reticle.position.copy(hit.point); reticle.visible = true; }
       else { reticle.visible = false; }
     }
 
     function onTeleport() {
-      const controller = renderer.xr.getController(0);
-      tempMatrix.identity().extractRotation(controller.matrixWorld);
-      raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
-      raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
-      const hit = raycaster.intersectObject(floorPlane, false)[0];
+      const hit = aimHit(renderer.xr.getController(0));
       if (!hit) return;
       // Keep the headset's local offset so the world slides under the user,
       // rather than snapping their head to the floor point.
       const camLocal = camera.position.clone();
-      playerRig.position.set(hit.point.x - camLocal.x, 0, hit.point.z - camLocal.z);
+      playerRig.position.set(hit.point.x - camLocal.x, hit.point.y, hit.point.z - camLocal.z);
+      if (buildingId) currentLevel = levelAt(hit.point.y);
     }
 
     makeController(0);
@@ -296,11 +408,11 @@
       // The ceiling is for standing inside (VR); from outside it hides the rooms.
       const ceiling = model && model.getObjectByName('ceiling');
       if (ceiling) {
-        ceiling.visible = presenting();
+        ceiling.visible = presenting() && !cutaway();
         ceiling.traverse(o => { if (o.isMesh) o.castShadow = false; });
       }
       if (!roofNode) return;
-      roofNode.visible = roofVisible();
+      roofNode.visible = roofVisible() && !cutaway();
       btnRoof.textContent = `Roof: ${roofNode.visible ? 'on' : 'off'}${roofChoice === null ? ' (auto)' : ''}`;
     }
     function setupRoof(root) {
@@ -313,8 +425,8 @@
       applyRoof();
     }
     btnRoof.onclick = () => { roofChoice = !(roofNode && roofNode.visible); applyRoof(); };
-    renderer.xr.addEventListener('sessionstart', applyRoof);
-    renderer.xr.addEventListener('sessionend', applyRoof);
+    renderer.xr.addEventListener('sessionstart', () => applyLevels());
+    renderer.xr.addEventListener('sessionend', () => applyLevels());
 
     // ---- Buttons ------------------------------------------------------------
     document.getElementById('btnSample').onclick = () =>
@@ -344,11 +456,167 @@
     document.getElementById('btnCalibrate').onclick = () => {
       // Calibrate the blueprint being shown (?src=/api/blueprints/<id>/glb), and
       // leave the React app's 3D tab if the viewer is embedded there.
-      const match = (new URLSearchParams(location.search).get('src') || '')
-        .match(/\/api\/blueprints\/([^/]+)\/glb/);
-      const url = '/static/calibrate.html' + (match ? `?id=${match[1]}` : '');
+      const id = bpId();
+      const url = '/static/calibrate.html' + (id ? `?id=${id}` : '');
       (window.top || window).location.href = url;
     };
+
+
+    // ---- Light & air overlay ------------------------------------------------
+    // The React app sends the daylight/ventilation report; the floor of every
+    // room gets a tile per grid point coloured by daylight factor, rooms get a
+    // label, and airflow shows as arrows (cross breeze, through a door, up the
+    // stairs). Tiles sit just above each floor, so they show in VR too.
+    const envGroup = new THREE.Group();
+    scene.add(envGroup);
+    let envReport = null, envOn = true;
+    const btnEnv = document.getElementById('btnEnv');
+    const elLegend = document.getElementById('legend');
+    // Daylight factor -> colour; the legend's ticks sit at 0, 1, 2, 3 and 5%.
+    const DF_TICKS = [0, 1, 2, 3, 5];
+    const DF_COLOURS = [[0, '#1d2b64'], [0.125, '#2c5aa0'], [0.25, '#2aa198'], [0.5, '#7cc644'],
+                        [0.75, '#f2d13c'], [1, '#f39237']];
+    document.getElementById('legendBar').style.background =
+      `linear-gradient(90deg, ${DF_COLOURS.map(([t, c]) => `${c} ${t * 100}%`).join(', ')})`;
+    const _c1 = new THREE.Color(), _c2 = new THREE.Color();
+    function dfColor(df, out = new THREE.Color()) {
+      let t = 1;
+      for (let i = 0; i + 1 < DF_TICKS.length; i++) {
+        if (df <= DF_TICKS[i + 1]) { t = (i + (df - DF_TICKS[i]) / (DF_TICKS[i + 1] - DF_TICKS[i])) / 4; break; }
+      }
+      t = Math.max(0, Math.min(1, t));
+      for (let i = 0; i + 1 < DF_COLOURS.length; i++) {
+        const [t0, a] = DF_COLOURS[i], [t1, b] = DF_COLOURS[i + 1];
+        if (t <= t1) return out.copy(_c1.set(a)).lerp(_c2.set(b), (t - t0) / (t1 - t0));
+      }
+      return out.set(DF_COLOURS[DF_COLOURS.length - 1][1]);
+    }
+    function originFor(level) {
+      if (!model) return null;
+      return buildingId ? model.getObjectByName(`L${level}_plan_origin`) : model.getObjectByName('plan_origin');
+    }
+    function floorTopFor(level) {
+      const f = model && (buildingId ? model.getObjectByName(`L${level}_floors`) : model.getObjectByName('floors'));
+      if (f) return new THREE.Box3().setFromObject(f).max.y;
+      const o = originFor(level);
+      return o ? o.getWorldPosition(new THREE.Vector3()).y : 0;
+    }
+    function clearEnv() {
+      while (envGroup.children.length) {
+        const c = envGroup.children.pop();
+        c.traverse((o) => { o.geometry?.dispose?.(); if (o.material?.map) o.material.map.dispose(); });
+      }
+    }
+    function arrow(from, to, colour, level) {
+      const group = new THREE.Group();
+      group.userData.level = level;
+      const dir = to.clone().sub(from);
+      const len = dir.length();
+      if (len < 0.2) return group;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, Math.max(len - 0.35, 0.05), 10),
+        new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.9 }));
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.35, 14),
+        new THREE.MeshBasicMaterial({ color: colour }));
+      const up = new THREE.Vector3(0, 1, 0);
+      const q = new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize());
+      shaft.quaternion.copy(q); head.quaternion.copy(q);
+      shaft.position.copy(from).addScaledVector(dir, (len - 0.35) / (2 * len));
+      head.position.copy(to).addScaledVector(dir, -0.175 / len);
+      group.add(shaft, head);
+      return group;
+    }
+    function roomLabel(lines, colour) {
+      const c = document.createElement('canvas');
+      c.width = 512; c.height = 176;
+      const g = c.getContext('2d');
+      g.fillStyle = 'rgba(20,22,26,0.82)';
+      g.beginPath(); g.roundRect(2, 2, 508, 172, 22); g.fill();
+      g.fillStyle = '#e7f6f3'; g.font = '600 42px system-ui, sans-serif';
+      g.fillText(lines[0].slice(0, 20), 22, 54);
+      g.font = '36px system-ui, sans-serif';
+      g.fillStyle = colour; g.fillText(lines[1] || '', 22, 106);
+      g.fillStyle = '#b8c0cc'; g.fillText(lines[2] || '', 22, 152);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: new THREE.CanvasTexture(c), transparent: true }));
+      sprite.scale.set(1.5, 0.52, 1);
+      return sprite;
+    }
+    const STATUS_COLOUR = { 'meets target': '#7cc644', 'slightly low': '#f2d13c', 'too dark': '#ff8a6b',
+                            'no window': '#ff8a6b', 'borrowed light': '#f2d13c', 'no target': '#9fd3ff' };
+    function drawEnvironment(report) {
+      clearEnv();
+      envReport = report;
+      if (!model || !report) return;
+      const tile = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+      for (const lv of report.levels || []) {
+        const level = buildingId ? lv.index : 0;
+        const origin = originFor(level);
+        if (!origin) continue;
+        const o = origin.getWorldPosition(new THREE.Vector3());
+        const y = floorTopFor(level) + 0.03;
+        const size = (lv.grid_m || 0.5) * 0.94;
+        const pts = lv.points || [];
+        if (pts.length) {
+          const mesh = new THREE.InstancedMesh(tile,
+            new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }),
+            pts.length);
+          const m = new THREE.Matrix4(), col = new THREE.Color();
+          pts.forEach(([x, py, df], k) => {
+            m.makeScale(size, 1, size).setPosition(o.x + x, y, o.z - py);
+            mesh.setMatrixAt(k, m);
+            mesh.setColorAt(k, dfColor(df, col));
+          });
+          mesh.instanceMatrix.needsUpdate = true;
+          mesh.instanceColor.needsUpdate = true;
+          mesh.userData.level = level;
+          mesh.renderOrder = 2;
+          envGroup.add(mesh);
+        }
+        for (const room of lv.rooms || []) {
+          const d = room.daylight, v = room.ventilation || {};
+          if (!room.label && !room.window_area_m2) continue;
+          const anchor = buildingId ? model.getObjectByName(`L${level}_anchor_${room.room_id}`)
+                                    : model.getObjectByName(`anchor_${room.room_id}`);
+          if (!anchor) continue;
+          const p = anchor.getWorldPosition(new THREE.Vector3());
+          const air = v.mode === 'none' || !v.mode ? (v.status || 'no airflow')
+                    : `${v.ach} air changes/h · ${v.mode}${v.via_label ? ' via ' + v.via_label : ''}`;
+          const sprite = roomLabel([room.name || room.label || room.room_id,
+            `${d.avg_df}% daylight · ${d.avg_lux} lx`, air], STATUS_COLOUR[d.status] || '#e7f6f3');
+          sprite.position.set(p.x, y + 2.05, p.z);
+          sprite.userData.level = level;
+          envGroup.add(sprite);
+        }
+      }
+      for (const f of report.flows || []) {
+        const level = buildingId ? f.level : 0;
+        const origin = originFor(level);
+        if (!origin) continue;
+        const o = origin.getWorldPosition(new THREE.Vector3());
+        const y = floorTopFor(level);
+        if (f.kind === 'stack') {
+          const base = new THREE.Vector3(o.x + f.from[0], y + 0.4, o.z - f.from[1]);
+          envGroup.add(arrow(base, base.clone().setY(y + Math.max(f.rise_m || 3, 1)), 0xff9f6b, level));
+        } else {
+          const a = new THREE.Vector3(o.x + f.from[0], y + 1.3, o.z - f.from[1]);
+          const b = new THREE.Vector3(o.x + f.to[0], y + 1.3, o.z - f.to[1]);
+          envGroup.add(arrow(a, b, f.kind === 'cross' ? 0x7fd6ff : 0xb9a7ff, level));
+        }
+      }
+      btnEnv.hidden = false;
+      elLegend.hidden = !envOn;
+      document.getElementById('legendSky').textContent =
+        `· ${Math.round((report.sky_lux || 10000) / 1000)}k lux sky · ${report.engine}`;
+      applyLevels();
+    }
+    btnEnv.onclick = () => {
+      envOn = !envOn;
+      btnEnv.textContent = `Light & air: ${envOn ? 'on' : 'off'}`;
+      btnEnv.classList.toggle('on', envOn);
+      elLegend.hidden = !envOn || !envReport;
+      applyLevels();
+    };
+    btnEnv.classList.add('on');
 
     // ---- Boot: ?src= overrides, else fall back to the sample. ---------------
     const params = new URLSearchParams(location.search);
@@ -369,8 +637,10 @@
     const elVHint = document.getElementById('vhint');
     const btnMic = document.getElementById('btnMic');
     const voiceText = document.getElementById('voiceText');
-    const blueprintId = ((new URLSearchParams(location.search).get('src') || '')
+    const singleBp = ((new URLSearchParams(location.search).get('src') || '')
       .match(/\/api\/blueprints\/([^/?]+)\/glb/) || [])[1] || null;
+    // The assistant answers per floor: the blueprint of the floor in use.
+    const bpId = () => buildingId ? (levelBps[currentLevel] || levelBps[0] || null) : singleBp;
     let sttEngine = 'none';
     let listening = false;
     let busy = false;
@@ -380,7 +650,7 @@
     const lang = (navigator.language || 'en-US').startsWith('en') ? navigator.language : 'en-US';
 
     async function setupVoice() {
-      if (!blueprintId) return;          // the sample has no plan on the server
+      if (!bpId()) return;          // the sample has no plan on the server
       elVoice.hidden = false;
       try {
         const status = await (await fetch('/api/voice/status')).json();
@@ -396,13 +666,13 @@
     }
 
     function planPoint(world) {
-      const origin = model && model.getObjectByName('plan_origin');
+      const origin = node('plan_origin');
       if (!origin) return null;
       const o = origin.getWorldPosition(new THREE.Vector3());
       return { x: world.x - o.x, y: -(world.z - o.z) };
     }
     function worldPoint(x, y, h = 0) {
-      const origin = model && model.getObjectByName('plan_origin');
+      const origin = node('plan_origin');
       if (!origin) return null;
       const o = origin.getWorldPosition(new THREE.Vector3());
       return new THREE.Vector3(o.x + x, h, o.z - y);
@@ -410,7 +680,11 @@
     function whereAmI() {
       // In VR (or after walking in on desktop) the head is inside the building.
       const head = camera.getWorldPosition(new THREE.Vector3());
-      if (presenting() || head.y < 2.2) {
+      if (buildingId && presenting()) {
+        const level = levelAt(head.y - 1.0);
+        if (level !== currentLevel) { currentLevel = level; try { window.parent.postMessage({ type: 'spatial-copilot:level', index: level }, '*'); } catch {} }
+      }
+      if (presenting() || head.y < levelY(currentLevel) + 2.2) {
         const p = planPoint(head);
         if (p) return { here: p };
       }
@@ -464,8 +738,8 @@
     let routeObj = null;
     const markers = [];
     function floorTop() {
-      const floors = model && model.getObjectByName('floors');
-      return floors ? new THREE.Box3().setFromObject(floors).max.y : 0;
+      const floors = node('floors');
+      return floors ? new THREE.Box3().setFromObject(floors).max.y : levelY(currentLevel);
     }
     function clearRoute() {
       if (routeObj) { scene.remove(routeObj); routeObj = null; }
@@ -496,14 +770,14 @@
         back.normalize().multiplyScalar(span * 0.35 + 1);
         playerRig.position.set(0, 0, 0);
         controls.target.copy(mid);
-        camera.position.set(mid.x + back.x, span * 1.3 + 5, mid.z + back.z);
+        camera.position.set(mid.x + back.x, mid.y + span * 1.3 + 5, mid.z + back.z);
         controls.update();
       }
     }
     function markRooms(rooms) {
       while (markers.length) scene.remove(markers.pop());
       for (const id of rooms.slice(0, 20)) {
-        const a = model && model.getObjectByName('anchor_' + id);
+        const a = node('anchor_' + id);
         if (!a) continue;
         const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.5, 40),
           new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
@@ -514,7 +788,7 @@
     }
 
     function teleportTo(roomId) {
-      const a = model && model.getObjectByName('anchor_' + roomId);
+      const a = node('anchor_' + roomId);
       if (!a) return false;
       const p = a.getWorldPosition(new THREE.Vector3());
       currentRoom = roomId;
@@ -528,8 +802,8 @@
         const dir = camera.position.clone().sub(p).setY(0);
         if (dir.lengthSq() < 1e-6) dir.set(1, 0, 1);
         dir.normalize();
-        controls.target.set(p.x, 0.8, p.z);
-        camera.position.set(p.x + dir.x * 6, 7.5, p.z + dir.z * 6);
+        controls.target.set(p.x, p.y + 0.8, p.z);
+        camera.position.set(p.x + dir.x * 6, p.y + 7.5, p.z + dir.z * 6);
         controls.update();
       }
       return true;
@@ -568,10 +842,10 @@
       try { window.parent.postMessage({ type: 'spatial-copilot:answer', answer }, '*'); } catch {}
     }
     async function ask(text) {
-      if (!blueprintId || !text.trim() || busy) return;
+      if (!bpId() || !text.trim() || busy) return;
       busy = true; status(`“${text}”`, '…'); showPanel(`“${text}”`, '…', 0);
       try {
-        const r = await fetch(`/api/voice/${blueprintId}/ask`, {
+        const r = await fetch(`/api/voice/${bpId()}/ask`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, ...whereAmI() }),
         });
@@ -639,7 +913,7 @@
       if (where.room) form.append('room', where.room);
       busy = true; status('Thinking…', ''); showPanel('Thinking…', '', 0);
       try {
-        const r = await fetch(`/api/voice/${blueprintId}/listen`, { method: 'POST', body: form });
+        const r = await fetch(`/api/voice/${bpId()}/listen`, { method: 'POST', body: form });
         const body = await r.json();
         if (!r.ok) throw new Error(body.detail || r.statusText);
         await handleAnswer(body);
@@ -664,7 +938,7 @@
       c.addEventListener('squeezeend', stopListening);
     }
     renderer.xr.addEventListener('sessionstart', () => {
-      if (blueprintId) showPanel('Voice', sttEngine === 'whisper'
+      if (bpId()) showPanel('Voice', sttEngine === 'whisper'
         ? 'Hold the grip button and talk: "take me to the kitchen".'
         : 'Voice in VR needs faster-whisper on the server.', 6);
     });
@@ -674,6 +948,12 @@
     addEventListener('message', (e) => {
       if (!e.data) return;
       if (e.data.type === 'spatial-copilot:ask') ask(String(e.data.text || ''));
+      if (e.data.type === 'spatial-copilot:environment') {
+        envReport = e.data.report || null;
+        if (envReport) { envOn = e.data.show !== false; btnEnv.textContent = `Light & air: ${envOn ? 'on' : 'off'}`; }
+        if (model) { if (envReport) drawEnvironment(envReport); else { clearEnv(); elLegend.hidden = true; btnEnv.hidden = true; } }
+      }
+      if (e.data.type === 'spatial-copilot:level' && model) setLevel(Number(e.data.index) || 0, false);
       if (e.data.type === 'spatial-copilot:actions') {
         if (model) runActions(e.data.actions); else queuedActions.push(...(e.data.actions || []));
       }
@@ -717,6 +997,11 @@
           camera.rotation.set(THREE.MathUtils.degToRad(pitch), yaw, 0, 'YXZ');
         },
         panel: showPanel,
+        setLevel,
+        environment: drawEnvironment,
+        orbit(x, y, z, tx = 0, ty = 1, tz = 0) {
+          camera.position.set(x, y, z); controls.target.set(tx, ty, tz); controls.update();
+        },
       };
     }
 

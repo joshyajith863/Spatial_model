@@ -86,7 +86,8 @@ def _answer(blueprint_id: str, body: AskRequest) -> AskResponse:
 
     ctx = Context(fp=floorplan, graph=_graph(blueprint_id, bp), here=here,
                   here_point=here_point if here else None,
-                  correct=correct if body.allow_edits else None, undo=undo)
+                  correct=correct if body.allow_edits else None, undo=undo,
+                  environment=bp.get("environment"))
     reply = respond(body.text, ctx)
     if reply.result is not None and reply.intent in ("find_path", "check_egress",
                                                      "compute_area", "go_to", "room_info"):

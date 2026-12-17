@@ -145,6 +145,15 @@ async def upload_blueprint(
         kind = "DXF" if suffix == ".dxf" else "image/PDF"
         raise HTTPException(422, f"Could not parse {kind}: {exc}")
 
+    try:
+        from app.building import several_floors_note
+
+        note = several_floors_note(floorplan)
+        if note:
+            floorplan.warnings.append(note)
+    except Exception:  # noqa: BLE001 - a hint must not fail the upload
+        pass
+
     if labels == "on" and suffix != ".dxf":
         if not ocr_available():
             floorplan.warnings.append(

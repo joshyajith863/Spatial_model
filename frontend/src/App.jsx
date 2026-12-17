@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  acceptAssumptions, assistant, assistantAudio, correct, getFloorplan, glbUrl,
-  llmStatus, review, undo, uploadBlueprint,
+  acceptAssumptions, addLevel, assistant, assistantAudio, buildingGlbUrl, buildingStatus, correct,
+  createBuilding, editLevel, environment, getFloorplan, glbUrl, llmStatus, review, splitBlueprint,
+  undo, uploadBlueprint, uploadIfc,
 } from "./api.js";
+import { LEGEND_GRADIENT, STATUS_CLASS } from "./daylight.js";
 import PlanView from "./PlanView.jsx";
 import { createListener, speak, voiceStatus } from "./voice.js";
 
-const ACCEPT = ".dxf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
+const ACCEPT = ".dxf,.ifc,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
 
 export default function App() {
   const [file, setFile] = useState(null);
@@ -22,6 +24,42 @@ export default function App() {
   const pendingActions = useRef([]);
   const [log, setLog] = useState([]);      // the assistant conversation
   const [here, setHere] = useState(null);  // room the user is in (from teleports)
+  const [building, setBuilding] = useState(null); // several floors: { id, name, levels: [...] }
+  const [level, setLevel] = useState(0);          // the floor being edited / talked to
+  const [env, setEnv] = useState(null);           // the latest daylight + ventilation report
+
+  function post(message) {
+    viewerRef.current?.contentWindow?.postMessage(message, "*");
+  }
+
+  // Show one floor of a building: its blueprint drives the plan, the fixes
+  // and the assistant; the 3D tab keeps showing the whole building.
+  async function openLevel(b, index, tellViewer = true) {
+    const lv = b.levels[index];
+    if (!lv) return;
+    try {
+      const floorplan = lv.floorplan || await getFloorplan(lv.blueprint_id);
+      setBlueprint({ id: lv.blueprint_id, filename: `${b.name} · ${lv.name}`, floorplan, confirmed: false });
+      setLevel(index);
+      setHere(null);
+      if (tellViewer) post({ type: "spatial-copilot:level", index });
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  function onBuilding(b, index = 0) {
+    setBuilding(b);
+    setEnv(null);
+    setGlbVersion((v) => v + 1);
+    openLevel(b, index, false);
+  }
+
+  function onEnv(report) {
+    setEnv(report);
+    post({ type: "spatial-copilot:environment", report });
+    if (tab !== "3d") setTab("light");
+  }
 
   function sendToViewer(actions) {
     const frame = viewerRef.current?.contentWindow;
@@ -65,12 +103,16 @@ export default function App() {
     function onMessage(event) {
       const data = event.data || {};
       if (data.type === "spatial-copilot:answer" && data.answer) onAnswer(data.answer, true);
+      if (data.type === "spatial-copilot:level" && building && data.index !== level) {
+        openLevel(building, Number(data.index) || 0, false);
+      }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   });
 
   const isDxf = file?.name.toLowerCase().endsWith(".dxf");
+  const isIfc = file?.name.toLowerCase().endsWith(".ifc");
 
   async function onUpload(event) {
     event.preventDefault();
@@ -78,7 +120,17 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
+      setEnv(null);
+      if (isIfc) {
+        const b = await uploadIfc(file);
+        setLog([]);
+        setTab("3d");
+        onBuilding(b, 0);
+        return;
+      }
       const result = await uploadBlueprint(file, { engine, pixelsPerMeter: ppm, units });
+      setBuilding(null);
+      setLevel(0);
       setBlueprint({ id: result.id, filename: result.filename, floorplan: result.floorplan, confirmed: false });
       setLog([]);
       setHere(null);
@@ -118,7 +170,7 @@ export default function App() {
           <h2>1 · Upload a plan</h2>
           <DropZone file={file} onFile={setFile} />
 
-          {file && !isDxf && (
+          {file && !isDxf && !isIfc && (
             <>
               <label>
                 Engine
@@ -155,7 +207,18 @@ export default function App() {
           {error && <p className="error">{error}</p>}
         </form>
 
-        {blueprint && <Summary blueprint={blueprint} onReload={onReload} />}
+        {blueprint && (
+          <Summary blueprint={blueprint} onReload={onReload} building={building}
+                   onSplit={async () => {
+                     try { onBuilding(await splitBlueprint(blueprint.id), 0); setTab("3d"); }
+                     catch (e) { setError(e.message); }
+                   }} />
+        )}
+        {blueprint && (
+          <FloorsCard blueprint={blueprint} building={building} level={level}
+                      upload={(f) => uploadBlueprint(f, { engine, pixelsPerMeter: ppm, units })}
+                      onBuilding={onBuilding} onOpen={(i) => openLevel(building, i)} />
+        )}
         {blueprint && (
           <FixPanel
             blueprint={blueprint}
@@ -164,6 +227,10 @@ export default function App() {
               setGlbVersion((v) => v + 1);
             }}
           />
+        )}
+        {blueprint && (
+          <LightPanel key={building?.id || blueprint.id} blueprint={blueprint} building={building}
+                      env={env} onEnv={onEnv} />
         )}
         {blueprint && (
           <AssistantPanel blueprint={blueprint} log={log} here={here} onAnswer={onAnswer} />
@@ -179,7 +246,8 @@ export default function App() {
         ) : (
           <>
             <div className="tabs">
-              {[["plan", "2D plan"], ["3d", "3D model"], ["details", "Details"]].map(([key, label]) => (
+              {[["plan", "2D plan"], ["3d", building ? "3D building" : "3D model"],
+                ...(env ? [["light", "Light & air"]] : []), ["details", "Details"]].map(([key, label]) => (
                 <button key={key} className={tab === key ? "tab tab--on" : "tab"} onClick={() => setTab(key)}>
                   {label}
                 </button>
@@ -187,6 +255,10 @@ export default function App() {
               <span className="filename">{blueprint.filename}</span>
             </div>
             {tab === "plan" && <PlanView floorplan={blueprint.floorplan} highlight={blueprint.route || []} />}
+            {tab === "light" && env && (
+              <LightView env={env} floorplan={blueprint.floorplan} building={building} level={level}
+                         onLevel={(i) => openLevel(building, i)} />
+            )}
             {tab === "3d" && (
               <div className="viewer">
                 <iframe
@@ -194,13 +266,20 @@ export default function App() {
                   ref={viewerRef}
                   allow="microphone; xr-spatial-tracking; fullscreen"
                   onLoad={() => {
+                    if (building) post({ type: "spatial-copilot:level", index: level });
+                    if (env) post({ type: "spatial-copilot:environment", report: env });
                     if (pendingActions.current.length) {
                       sendToViewer(pendingActions.current);
                       pendingActions.current = [];
                     }
                   }}
                   title="3D model"
-                  src={`/static/viewer.html?src=${encodeURIComponent(glbUrl(blueprint.id))}&name=${encodeURIComponent(blueprint.filename)}`}
+                  src={building
+                    ? `/static/viewer.html?src=${encodeURIComponent(buildingGlbUrl(building.id))}` +
+                      `&name=${encodeURIComponent(building.name)}` +
+                      `&bps=${building.levels.map((l) => l.blueprint_id).join(",")}` +
+                      `&levels=${encodeURIComponent(building.levels.map((l) => l.name).join("|"))}`
+                    : `/static/viewer.html?src=${encodeURIComponent(glbUrl(blueprint.id))}&name=${encodeURIComponent(blueprint.filename)}`}
                 />
               </div>
             )}
@@ -237,15 +316,16 @@ function DropZone({ file, onFile }) {
       ) : (
         <>
           <strong>Drop a file here</strong>
-          <span className="hint">or click to browse · DXF, PNG, JPG, PDF</span>
+          <span className="hint">or click to browse · DXF, PNG, JPG, PDF, or IFC (whole building)</span>
         </>
       )}
     </div>
   );
 }
 
-function Summary({ blueprint, onReload }) {
+function Summary({ blueprint, onReload, building, onSplit }) {
   const fp = blueprint.floorplan;
+  const several = !building && fp.warnings.find((w) => w.startsWith("Several floors on one sheet"));
   const doors = fp.openings.filter((o) => o.kind === "door").length;
   const windows = fp.openings.length - doors;
   const uncalibrated = fp.warnings.some((w) => w.startsWith("Scale uncalibrated"));
@@ -262,6 +342,11 @@ function Summary({ blueprint, onReload }) {
         <p className="warn">
           Scale is estimated. For true sizes, calibrate it against a known dimension.
         </p>
+      )}
+      {several && (
+        <div className="warn">
+          {several} <button type="button" className="primary" onClick={onSplit}>Split into floors</button>
+        </div>
       )}
       <div className="row">
         {fp.source_format === "raster" && (
@@ -626,6 +711,254 @@ function Details({ floorplan }) {
       <ul className="warnings">
         {floorplan.warnings.map((w, i) => <li key={i}>{w}</li>)}
       </ul>
+    </div>
+  );
+}
+
+// --- Floors: one plan per storey, stacked into a building ---------------------
+function FloorsCard({ blueprint, building, level, upload, onBuilding, onOpen }) {
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef(null);
+
+  async function addFloor() {
+    if (!file) return;
+    setBusy(true);
+    setError("");
+    try {
+      const added = await upload(file);
+      const b = building
+        ? await addLevel(building.id, added.id)
+        : await createBuilding(blueprint.filename.replace(/\.[^.]+$/, ""), [blueprint.id, added.id]);
+      setFile(null);
+      onBuilding(b, b.levels.length - 1);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function change(index, changes) {
+    try {
+      onBuilding(await editLevel(building.id, index, changes), level);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  const number = (value) => (value === "" || value == null ? null : Number(value));
+  return (
+    <div className="card floors">
+      <h2>Floors</h2>
+      {!building ? (
+        <p className="hint">
+          One floor. For a house with several floors, add the plan of the floor above: it is
+          stacked on this one, stairs over stairs. An IFC file brings every floor at once.
+        </p>
+      ) : (
+        <ul className="levels">
+          {[...building.levels].map((lv, i) => ({ lv, i })).reverse().map(({ lv, i }) => (
+            <li key={lv.blueprint_id} className={i === level ? "on" : ""}>
+              <button type="button" className="level-name" onClick={() => onOpen(i)}>{lv.name}</button>
+              <span className="hint">at {lv.elevation_m.toFixed(2)} m</span>
+              <label className="inline" title="Floor to floor height">
+                <input type="number" step="0.05" min="2" max="10" defaultValue={lv.height_m}
+                       key={`${lv.blueprint_id}-${lv.height_m}`}
+                       onBlur={(e) => number(e.target.value) && number(e.target.value) !== lv.height_m
+                         && change(i, { height_m: number(e.target.value) })} /> m
+              </label>
+              {i > 0 && (
+                <details>
+                  <summary className="hint">position</summary>
+                  <div className="row">
+                    <label className="inline">x <input type="number" step="0.05" defaultValue={lv.offset.x}
+                      key={`x${lv.offset.x}`}
+                      onBlur={(e) => change(i, { offset_x: number(e.target.value) ?? 0 })} /></label>
+                    <label className="inline">y <input type="number" step="0.05" defaultValue={lv.offset.y}
+                      key={`y${lv.offset.y}`}
+                      onBlur={(e) => change(i, { offset_y: number(e.target.value) ?? 0 })} /></label>
+                  </div>
+                </details>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {building?.warnings?.length > 0 && (
+        <ul className="notes">{building.warnings.slice(-3).map((w, i) => <li key={i}>{w}</li>)}</ul>
+      )}
+      {building?.source !== "ifc" && (
+        <div className="row">
+          <input ref={input} type="file" accept=".dxf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf" hidden
+                 onChange={(e) => setFile(e.target.files[0] || null)} />
+          <button type="button" onClick={() => input.current?.click()}>
+            {file ? file.name : "Choose the floor above…"}
+          </button>
+          <button type="button" className="primary" disabled={!file || busy} onClick={addFloor}>
+            {busy ? "Adding…" : "Add floor"}
+          </button>
+        </div>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+// --- Light & air: daylight factors and natural ventilation ---------------------
+function LightPanel({ blueprint, building, env, onEnv }) {
+  const [climate, setClimate] = useState("composite");
+  const [north, setNorth] = useState("");
+  const [latitude, setLatitude] = useState(building?.latitude ?? "");
+  const [engine, setEngine] = useState("auto");
+  const [quality, setQuality] = useState("fast");
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => { buildingStatus().then(setStatus).catch(() => setStatus(null)); }, []);
+  const radiance = status?.radiance?.available;
+  const traced = engine === "radiance" || (engine === "auto" && radiance);
+
+  async function run() {
+    setBusy(true);
+    setError("");
+    try {
+      const options = {
+        climate, engine, quality,
+        north_offset_deg: north === "" ? null : Number(north),
+        latitude: latitude === "" ? null : Number(latitude),
+      };
+      const report = building
+        ? await environment("building", building.id, options)
+        : await environment("blueprint", blueprint.id, options);
+      onEnv(report);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const floors = building ? building.levels.length : 1;
+  const warnings = (env?.findings || []).filter((f) => f.severity === "warning");
+  return (
+    <div className="card light">
+      <h2>4 · Light &amp; air</h2>
+      <p className="hint">
+        Daylight on every floor (overcast sky) and how well rooms air with the windows open.
+        {radiance ? " Radiance ray tracing is installed." : " Built-in daylight formulas; pip install pyradiance for ray tracing."}
+      </p>
+      <div className="grid2">
+        <label>Climate
+          <select value={climate} onChange={(e) => setClimate(e.target.value)}>
+            <option value="warm_humid">Warm-humid (Kerala, coast)</option>
+            <option value="composite">Composite / temperate</option>
+            <option value="hot_dry">Hot-dry</option>
+            <option value="cold">Cold</option>
+          </select>
+        </label>
+        <label title="Degrees clockwise from the top of the drawing">North (°)
+          <input type="number" step="1" value={north} placeholder="0 = up" onChange={(e) => setNorth(e.target.value)} />
+        </label>
+        <label title="Optional: for sun angles">Latitude
+          <input type="number" step="0.1" value={latitude} placeholder="e.g. 10.0"
+                 onChange={(e) => setLatitude(e.target.value)} />
+        </label>
+        <label>Engine
+          <select value={engine} onChange={(e) => setEngine(e.target.value)}>
+            <option value="auto">Auto{radiance ? " (Radiance)" : " (formulas)"}</option>
+            <option value="builtin">Formulas (instant)</option>
+            <option value="radiance" disabled={!radiance}>Radiance ray tracing</option>
+          </select>
+        </label>
+      </div>
+      {traced && (
+        <label className="inline">
+          <input type="checkbox" checked={quality === "accurate"}
+                 onChange={(e) => setQuality(e.target.checked ? "accurate" : "fast")} />
+          accurate (slower)
+        </label>
+      )}
+      <button type="button" className="primary" disabled={busy} onClick={run}>
+        {busy ? (traced ? `Ray tracing… (≈${quality === "accurate" ? 60 : 15} s per floor)` : "Working…")
+              : env ? "Run again" : `Analyse ${floors > 1 ? `${floors} floors` : "the plan"}`}
+      </button>
+      {error && <p className="error">{error}</p>}
+      {env && (
+        <>
+          <p className="source">
+            {env.engine === "radiance" ? "Ray traced with Radiance" : "Built-in formulas"} ·{" "}
+            {warnings.length ? `${warnings.length} issue${warnings.length > 1 ? "s" : ""}` : "no issues"}
+          </p>
+          <ul className="notes">
+            {warnings.slice(0, 3).map((f, i) => <li key={i}>{f.message}</li>)}
+          </ul>
+          {env.stack && <p className="hint">{env.stack.message}</p>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Pill({ status }) {
+  return <span className={`pill pill--${STATUS_CLASS[status] || "na"}`}>{status}</span>;
+}
+
+function LightView({ env, floorplan, building, level, onLevel }) {
+  const lv = (building ? env.levels.find((l) => l.index === level) : env.levels[0]) || env.levels[0];
+  const findings = env.findings.filter((f) => f.level === null || f.level === lv.index);
+  return (
+    <div className="lightview">
+      {building && (
+        <div className="row level-tabs">
+          {building.levels.map((l, i) => (
+            <button key={l.blueprint_id} type="button" className={i === level ? "chip chip--on" : "chip"}
+                    onClick={() => onLevel(i)}>{l.name}</button>
+          ))}
+        </div>
+      )}
+      <div className="lightview-plan"><PlanView floorplan={floorplan} heat={lv} /></div>
+      <div className="lightview-table">
+        <table>
+          <thead>
+            <tr>
+              <th>Room</th><th>Daylight</th><th>Lux</th><th>Target</th><th></th>
+              <th>Windows</th><th>Air</th><th>ACH</th><th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {lv.rooms.map((r) => (
+              <tr key={r.room_id}>
+                <td>{r.name || r.label || r.room_id}</td>
+                <td>{r.daylight.avg_df.toFixed(1)}%</td>
+                <td>{r.daylight.avg_lux}</td>
+                <td>{r.daylight.target_df ? `${r.daylight.target_df}%` : "—"}</td>
+                <td><Pill status={r.daylight.status} /></td>
+                <td title={`${r.window_area_m2} m² of window, ${r.openable_area_m2} m² opens`}>
+                  {(r.window_to_floor * 100).toFixed(0)}% of floor{r.sectors.length ? ` · ${r.sectors.join("/")}` : ""}
+                </td>
+                <td>{r.ventilation.mode}{r.ventilation.via_label ? ` via ${r.ventilation.via_label}` : ""}</td>
+                <td>{r.ventilation.ach}</td>
+                <td><Pill status={r.ventilation.status} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {env.stack && <p className="hint stack">{env.stack.message}</p>}
+        {findings.length > 0 && (
+          <ul className="warnings">{findings.map((f, i) => <li key={i}>{f.message}</li>)}</ul>
+        )}
+        <details>
+          <summary className="hint">How this was worked out</summary>
+          <ul className="notes">{[...env.notes, ...env.basis].map((b, i) => <li key={i}>{b}</li>)}</ul>
+        </details>
+        <p className="hint">
+          <i className="heat-bar" style={{ background: LEGEND_GRADIENT }} /> daylight factor 0 · 1 · 2 · 3 · 5%+ —
+          lux = daylight factor × {env.sky_lux.toLocaleString()} lux overcast sky.
+        </p>
+      </div>
     </div>
   );
 }

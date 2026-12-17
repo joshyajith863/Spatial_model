@@ -52,6 +52,12 @@ class Opening(BaseModel):
     wall_index: int | None = None
     confidence: float = 1.0
     verified: bool = False  # a person confirmed or corrected it
+    # Heights above the floor when the source says (IFC); None = mesh defaults.
+    sill_m: float | None = None
+    head_m: float | None = None
+    # Share of a window that opens for air (0 = fixed glazing); None = unknown,
+    # the analysis then assumes its default.
+    openable: float | None = None
 
 
 class Stair(BaseModel):
@@ -122,6 +128,29 @@ class NormalizedFloorplan(BaseModel):
     # Room ids the user marked as building exits. Egress prefers these over the
     # leaf-room guess in SpatialKnowledgeGraph.check_egress.
     exits: list[str] = []
+    warnings: list[str] = []
+
+
+class Level(BaseModel):
+    """One storey of a building: a blueprint placed at a height.
+
+    `offset` moves the level's plan so it sits over the level below (plans of
+    different floors are drawn with their own origins); it is applied when the
+    building is assembled, the blueprint itself is not changed.
+    """
+
+    blueprint_id: str
+    name: str
+    elevation_m: float = 0.0       # finished floor above the ground floor
+    height_m: float = 3.0          # floor to floor
+    offset: Point = Point(x=0.0, y=0.0)
+
+
+class Building(BaseModel):
+    id: str
+    name: str
+    levels: list[Level]
+    source: Literal["ifc", "split", "levels"] = "levels"
     warnings: list[str] = []
 
 

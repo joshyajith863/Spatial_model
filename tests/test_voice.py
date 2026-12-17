@@ -202,3 +202,23 @@ def test_glb_carries_room_anchors_and_the_plan_origin(bp):
     x, y = sauna[0] - origin[0], -(sauna[2] - origin[2])
     assert room_at(BLUEPRINTS[bp]["floorplan"], x, y) == "room_3"
     assert {f"anchor_room_{i}" for i in range(4)} <= set(nodes)
+
+
+# --- light & air --------------------------------------------------------------------
+
+def test_light_questions_need_the_analysis_first(bp):
+    answer = say(bp, "how bright is the living room")
+    assert answer["intent"] == "daylight"
+    assert "light and air" in answer["reply"].lower()
+
+
+def test_light_and_air_answers(bp):
+    r = client.post(f"/api/environment/blueprint/{bp}", json={"engine": "builtin"})
+    assert r.status_code == 200, r.text
+    answer = say(bp, "how bright is the living room")
+    assert answer["intent"] == "daylight" and "daylight factor" in answer["reply"]
+    assert action(answer, "highlight")["rooms"]
+    answer = say(bp, "is the living room well ventilated")
+    assert answer["intent"] == "ventilation" and answer["reply"]
+    answer = say(bp, "which rooms are dark")
+    assert answer["intent"] == "dark_rooms" and answer["reply"]
