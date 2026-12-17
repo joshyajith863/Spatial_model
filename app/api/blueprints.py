@@ -874,7 +874,9 @@ def _label_of(floorplan, room_id: str) -> str | None:
 @router.get("/{blueprint_id}/glb")
 def blueprint_glb(blueprint_id: str,
                   roof: bool = Query(True, description="Add a simple gable roof "
-                                     "(node 'roof'; the viewer can hide it).")):
+                                     "(node 'roof'; the viewer can hide it)."),
+                  ceiling: bool = Query(True, description="Add a flat ceiling at wall "
+                                        "height (node 'ceiling'; the viewer shows it in VR).")):
     """Convenience alias: extrude the stored floorplan and return the GLB bytes."""
     bp = BLUEPRINTS.get(blueprint_id)
     if not bp:
@@ -886,7 +888,7 @@ def blueprint_glb(blueprint_id: str,
     from app.mesh.builder import MeshOptions, build_glb
 
     try:
-        result = build_glb(floorplan, MeshOptions(include_roof=roof))
+        result = build_glb(floorplan, MeshOptions(include_roof=roof, include_ceiling=ceiling))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"Could not build mesh: {exc}") from exc
     return Response(

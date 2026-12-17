@@ -122,7 +122,10 @@ _CORRECTION = re.compile(
     r"\b(?:is|are|'s)\s+(?:actually\s+|really\s+|just\s+)?(?:an?|the|one|not)\b|"
     r"\bshould be\b|\brename\b|\bcall (?:it|this|that|room)\b|\blabel\b|\bmerge\b|"
     r"\b(?:delete|remove)\s+(?:the\s+)?(?:room|door|window|opening|stair)|"
-    r"\bis\s+(?:a|an)\s+(?:exit|door|window)\b|\bis wrong\b|\bisn'?t\b|\bnot a\b", re.I)
+    r"\bis\s+(?:a|an)\s+(?:exit|door|window)\b|\bis wrong\b|\bisn'?t\b|\bnot a\b|"
+    # any statement "X is Y" ("room 2 is bedroom 2"); questions were read above
+    r"^(?!(?:what|where|which|how|who|why|when|is|are|do|does|can|could|should)\b)"
+    r".+?\s(?:is|are)\s+\S", re.I)
 
 
 def read_intent(text: str) -> tuple[str, dict]:
@@ -190,7 +193,11 @@ def _spoken(fp, room_id: str) -> str:
     if room is None or not room.label:
         return f"room {room_id.split('_')[-1]}"
     label = room.label
-    return "the " + (label.lower() if label[:1].isupper() and label[1:].islower() else label)
+    # "Living Room" -> "the living room"; acronyms ("WC", "KHH") stay as written.
+    words = label.split()
+    if all(not (len(w) > 1 and w.isupper()) for w in words):
+        label = label.lower()
+    return "the " + label
 
 
 def _inside_point(room) -> tuple[float, float]:

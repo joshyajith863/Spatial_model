@@ -102,6 +102,10 @@
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.setSize(innerWidth, innerHeight);
     renderer.xr.enabled = true;
+    // ?debug=1 adds a "headset preview" (window.__copilot.previewVR) that puts
+    // the camera where a headset would be, for screenshots without a headset.
+    let simVR = false;
+    const presenting = () => renderer.xr.isPresenting || simVR;
     app.appendChild(renderer.domElement);
     app.appendChild(VRButton.createButton(renderer)); // styled button, bottom-center
 
@@ -110,7 +114,8 @@
     controls.target.set(0, 1, 0);
 
     // Lighting: hemispheric ambient + one directional "sun" with shadows.
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x30323a, 0.9));
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x30323a, 0.9);
+    scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xffffff, 1.4);
     sun.position.set(8, 14, 6);
     sun.castShadow = true;
@@ -260,6 +265,23 @@
     renderer.xr.addEventListener('sessionstart', () => { controls.enabled = false; });
     renderer.xr.addEventListener('sessionend',   () => { controls.enabled = true;  });
 
+    // ---- In a headset: a sky and open ground outside the windows, instead of
+    // the dark workspace the desktop view uses. ------------------------------
+    const SKY = new THREE.Color(0xbcd6ea), WORKSPACE = new THREE.Color(0x14161a);
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 48),
+      new THREE.MeshLambertMaterial({ color: 0x8d9a78 }));
+    ground.rotation.x = -Math.PI / 2; ground.position.y = -0.02; ground.visible = false;
+    scene.add(ground);
+    function applySurroundings() {
+      const vr = presenting();
+      scene.background = vr ? SKY : WORKSPACE;
+      ground.visible = vr; grid.visible = !vr;
+      // Inside, the ceiling faces down: light it from below too, or it reads black.
+      hemi.groundColor.set(vr ? 0xb8b2a6 : 0x30323a);
+    }
+    renderer.xr.addEventListener('sessionstart', applySurroundings);
+    renderer.xr.addEventListener('sessionend', applySurroundings);
+
     // ---- Roof: hidden while orbiting (so you can look into the rooms), shown
     // in VR (so walking through feels like being inside a house). The button
     // overrides both. ---------------------------------------------------------
@@ -268,9 +290,15 @@
     let roofChoice = null; // null = automatic; true/false = the user's choice
     function roofVisible() {
       if (roofChoice !== null) return roofChoice;
-      return renderer.xr.isPresenting;
+      return presenting();
     }
     function applyRoof() {
+      // The ceiling is for standing inside (VR); from outside it hides the rooms.
+      const ceiling = model && model.getObjectByName('ceiling');
+      if (ceiling) {
+        ceiling.visible = presenting();
+        ceiling.traverse(o => { if (o.isMesh) o.castShadow = false; });
+      }
       if (!roofNode) return;
       roofNode.visible = roofVisible();
       btnRoof.textContent = `Roof: ${roofNode.visible ? 'on' : 'off'}${roofChoice === null ? ' (auto)' : ''}`;
@@ -382,7 +410,7 @@
     function whereAmI() {
       // In VR (or after walking in on desktop) the head is inside the building.
       const head = camera.getWorldPosition(new THREE.Vector3());
-      if (renderer.xr.isPresenting || head.y < 2.2) {
+      if (presenting() || head.y < 2.2) {
         const p = planPoint(head);
         if (p) return { here: p };
       }
@@ -400,9 +428,10 @@
     const panelCanvas = document.createElement('canvas');
     panelCanvas.width = 1024; panelCanvas.height = 320;
     const panelTex = new THREE.CanvasTexture(panelCanvas);
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.3125),
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.25),
       new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, depthTest: false }));
-    panel.position.set(0, -0.28, -1.1);
+    panel.position.set(0, -0.42, -1.1);
+    panel.rotation.x = -0.2;  // tilted up toward the eyes, below the line of sight
     panel.renderOrder = 999;
     panel.visible = false;
     camera.add(panel);
@@ -422,7 +451,7 @@
       }
       if (y <= 300) g.fillText(line, 36, y);
       panelTex.needsUpdate = true;
-      panel.visible = renderer.xr.isPresenting;
+      panel.visible = presenting();
       clearTimeout(panelTimer);
       if (seconds) panelTimer = setTimeout(() => { panel.visible = false; }, seconds * 1000);
     }
@@ -457,7 +486,7 @@
       end.rotation.x = Math.PI;
       routeObj.add(end);
       scene.add(routeObj);
-      if (!renderer.xr.isPresenting) {
+      if (!presenting()) {
         // Look down on the whole route, steeply, so walls do not hide it.
         const box = new THREE.Box3().setFromPoints(pts);
         const mid = box.getCenter(new THREE.Vector3());
@@ -489,7 +518,7 @@
       if (!a) return false;
       const p = a.getWorldPosition(new THREE.Vector3());
       currentRoom = roomId;
-      if (renderer.xr.isPresenting) {
+      if (presenting()) {
         const camLocal = camera.position.clone();
         playerRig.position.set(p.x - camLocal.x, floorTop(), p.z - camLocal.z);
       } else {
@@ -652,9 +681,48 @@
     onModelReady = () => { if (queuedActions.length) { const a = queuedActions; queuedActions = []; runActions(a); } };
     setupVoice();
 
+    if (new URLSearchParams(location.search).get('debug') === '1') {
+      window.__copilot = {
+        ready: () => !!model,
+        ask,
+        // Stand in a room at eye height, looking `yaw` degrees, as in a headset.
+        previewVR(roomId, yaw = 0, pitch = -8) {
+          simVR = true;
+          controls.enabled = false;
+          document.getElementById('hud').style.display = 'none';
+          document.getElementById('help').style.display = 'none';
+          document.getElementById('VRButton')?.style.setProperty('display', 'none');
+          camera.fov = 90; camera.updateProjectionMatrix();
+          camera.position.set(0, 1.6, 0);
+          camera.rotation.set(THREE.MathUtils.degToRad(pitch), THREE.MathUtils.degToRad(yaw), 0, 'YXZ');
+          applyRoof();
+          applySurroundings();
+          if (roomId) teleportTo(roomId);
+          const ray = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 3, 6),
+            new THREE.MeshBasicMaterial({ color: 0x4fd1c5 }));
+          ray.rotation.x = Math.PI / 2; ray.position.set(0.18, -0.3, -1.6);
+          const hand = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 0.14),
+            new THREE.MeshStandardMaterial({ color: 0x2b2f37 }));
+          hand.position.set(0.18, -0.3, -0.12);
+          camera.add(ray, hand);
+        },
+        look(yaw, pitch = -8) {
+          camera.rotation.set(THREE.MathUtils.degToRad(pitch), THREE.MathUtils.degToRad(yaw), 0, 'YXZ');
+        },
+        // Face a plan point (metres), e.g. a little way along a route.
+        lookAtPlan(x, y, pitch = -12) {
+          const target = worldPoint(x, y, 0);
+          const head = camera.getWorldPosition(new THREE.Vector3());
+          const yaw = Math.atan2(-(target.x - head.x), -(target.z - head.z));
+          camera.rotation.set(THREE.MathUtils.degToRad(pitch), yaw, 0, 'YXZ');
+        },
+        panel: showPanel,
+      };
+    }
+
     // ---- Render loop --------------------------------------------------------
     renderer.setAnimationLoop(() => {
-      controls.update();
+      if (!simVR) controls.update();
       updateAim();
       renderer.render(scene, camera);
     });

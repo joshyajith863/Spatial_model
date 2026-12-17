@@ -182,6 +182,23 @@ def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
                 if not poly.is_empty:
                     floor_parts.append(poly)
         floor_geom = unary_union(floor_parts) if floor_parts else None
+        if floor_geom is not None and wall_geom is not None:
+            # Carry the slab under the walls next to rooms, so a doorway (a gap
+            # between two rooms' polygons) has a floor instead of a hole.
+            under = wall_geom.intersection(floor_geom.buffer(0.45))
+            # Close the slivers left between neighbouring rooms (up to ~0.8 m)
+            # without growing the outline.
+            floor_geom = (unary_union([floor_geom, under])
+                          .buffer(0.4, join_style=2).buffer(-0.4, join_style=2))
+            # Anything enclosed by walls and rooms is indoors (a corner the
+            # detector missed, a duct): floor it too, so no ground shows
+            # through inside the house.
+            shell = unary_union([floor_geom, wall_geom])
+            polys = list(getattr(shell, "geoms", [shell]))
+            filled = unary_union([Polygon(p.exterior) for p in polys
+                                  if isinstance(p, Polygon) and not p.is_empty])
+            indoor = filled.difference(wall_geom.buffer(-0.01))
+            floor_geom = unary_union([floor_geom, indoor]).buffer(0)
 
     return wall_geom, floor_geom
 
