@@ -35,7 +35,7 @@ INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "
 
 HELP = ("You can say: take me to the kitchen; how do I get to the bedroom; how big is this "
         "room; where is the nearest exit; what rooms are there; tell me about the hall; "
-        "show or hide the roof; how bright is the kitchen; is the bedroom well ventilated; "
+        "show or hide the roof, or make it flat; how bright is the kitchen; is the bedroom well ventilated; "
         "which rooms are dark; or fix the plan, like: this room is the sauna.")
 
 
@@ -69,6 +69,11 @@ _RULES: list[tuple[str, str]] = [
     ("help", r"^(?:help|what can (?:you do|i say|i ask)|commands|how does this work)$"),
     ("undo", r"^(?:undo|undo (?:that|it|the last (?:change|fix|edit))|revert(?: that)?|"
              r"that'?s wrong,? undo)$"),
+    ("roof", r"^(?:(?P<on>show|turn on|put on|put back|add|bring back|switch to|change to|use|give me|"
+             r"try)\s+(?:an? )?" + _THE + r"|(?:make|change|switch|turn) " + _THE
+             + r"roof (?:to |into )?(?:an? |the )?)?"
+             r"(?:(?P<flat>flat|concrete|terrace|slab)|(?P<pitched>pitched|sloped|sloping|tiled|tile|"
+             r"hipped|gable|gabled|kerala|traditional))(?: roof)?$"),
     ("roof", r"^(?P<on>show|turn on|put on|put back|add|bring back)\s+" + _THE + r"roof$"),
     ("roof", r"^(?P<off>hide|remove|turn off|take off|take away|lose)\s+" + _THE + r"roof$"),
     ("roof", r"^" + _THE + r"roof\s+(?:(?P<on>on)|(?P<off>off))$"),
@@ -390,8 +395,15 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
         return Reply("Done, I undid the last change.", intent, [{"type": "reload"}], changed=True)
 
     if intent == "roof":
-        on = "on" in slots
-        return Reply("Roof on." if on else "Roof off.", intent, [{"type": "roof", "on": on}])
+        style = "flat" if "flat" in slots else "pitched" if "pitched" in slots else None
+        on = "on" in slots or style is not None
+        action = {"type": "roof", "on": on}
+        if style:
+            action["style"] = style
+            text = "Flat concrete roof on." if style == "flat" else "Pitched tiled roof on."
+        else:
+            text = "Roof on." if on else "Roof off."
+        return Reply(text, intent, [action])
 
     if intent == "view":
         mode = "top" if "top" in slots else "reset"

@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 pytest.importorskip("trimesh")
@@ -121,7 +122,7 @@ def test_a_door_off_the_walls_gets_no_floating_lintel():
     assert len(_anchored_openings(fp, MeshOptions())) == 2
 
 
-def test_optional_gable_roof_sits_on_the_walls():
+def test_optional_roof_sits_on_the_walls():
     from app.mesh.builder import MeshOptions, build_scene, sample_floorplan
 
     fp = sample_floorplan()
@@ -133,4 +134,29 @@ def test_optional_gable_roof_sits_on_the_walls():
     assert roof.bounds[0][0] < walls.bounds[0][0] and roof.bounds[1][0] > walls.bounds[1][0]
     assert roof.bounds[1][1] > walls.bounds[1][1] + 1.0
     assert roof.bounds[0][1] < walls.bounds[1][1] <= roof.bounds[1][1]
-    assert any("gable" in w for w in warnings)
+    assert any("hipped" in w and "flat" in w for w in warnings)
+    flat = scene.geometry["roof_flat"]
+    # The flat roof: a slab on the wall tops with a parapet, no higher than that.
+    assert flat.bounds[0][1] == pytest.approx(walls.bounds[1][1], abs=0.01)
+    assert flat.bounds[1][1] == pytest.approx(walls.bounds[1][1] + 0.15 + 0.9, abs=0.01)
+
+
+def test_roof_follows_an_l_shaped_outline():
+    """No roof over the empty corner of an L, and no towering single gable."""
+    from shapely.geometry import Point as SPoint, box
+    from shapely.ops import unary_union
+    from app.mesh.roof import hip_roof
+
+    L = unary_union([box(0, 0, 20, 6), box(0, 0, 6, 20)])
+    v, f = hip_roof(L, 3.0, pitch_deg=30, overhang=0.4)
+    assert v[:, 2].max() == pytest.approx(3.0 + 3.4 * np.tan(np.radians(30)) - 0.4 * np.tan(np.radians(30)), abs=0.05)
+    from shapely.geometry import Polygon as SPoly
+    tris = [SPoly(v[t, :2]) for t in f]
+    covered = unary_union([t for t in tris if t.area > 1e-9])
+    assert not covered.contains(SPoint(14, 14))               # the empty corner stays open
+    assert covered.contains(SPoint(3, 18)) and covered.contains(SPoint(18, 3))
+    assert abs(sum(t.area for t in tris) - covered.area) < 1e-3   # one surface, no overlaps
+    assert covered.difference(L.buffer(0.45, join_style=2)).area < 1e-6
+    # A wide house gets a flat top instead of a tall pyramid.
+    v, _ = hip_roof(box(0, 0, 30, 30), 3.0, max_rise=3.0)
+    assert v[:, 2].max() <= 3.0 + 3.0 + 1e-6

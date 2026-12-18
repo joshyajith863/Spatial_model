@@ -71,3 +71,21 @@ def test_a_doorway_ending_at_a_corner_is_not_turned():
               [Opening(kind="door", start=Point(x=-0.1, y=0), end=Point(x=0.9, y=0), width_m=1.0)])
     assert align_crossing_openings(plan) == 0
     assert plan.openings[0].end.y == pytest.approx(0)
+
+
+def test_wall_stopping_short_is_extended_to_meet():
+    from app.models import NormalizedFloorplan, Opening, Point, Wall
+    from app.parsers.corners import close_gaps
+
+    P = lambda x, y: Point(x=x, y=y)  # noqa: E731
+    walls = [Wall(start=P(0, 0), end=P(10, 0), thickness_m=0.2),       # outer wall
+             Wall(start=P(4, 0.4), end=P(4, 5), thickness_m=0.15),     # stops 0.3 m short
+             Wall(start=P(7, 1.0), end=P(7, 5), thickness_m=0.15),     # 0.9 m: a doorway
+             Wall(start=P(9, 0.45), end=P(9, 5), thickness_m=0.15)]    # short, but a door in it
+    door = Opening(kind="door", start=P(8.9, 0.25), end=P(9.1, 0.25), width_m=0.2)
+    fp = NormalizedFloorplan(source_format="raster", bounds=(0, 0, 10, 5), walls=walls,
+                             rooms=[], openings=[door])
+    assert close_gaps(fp) == 1
+    assert fp.walls[1].start.y == pytest.approx(0.0)
+    assert fp.walls[2].start.y == pytest.approx(1.0)
+    assert fp.walls[3].start.y == pytest.approx(0.45)

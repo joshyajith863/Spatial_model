@@ -190,6 +190,16 @@ How it fits together:
   anything but `localhost`, the same as WebXR (see *Running on your local network*). Allow the
   microphone once before entering VR: the permission prompt can hide behind the headset view.
 
+## Roof (assumed)
+
+Plans do not show the roof, so the 3D/VR model carries two assumed ones and the *Roof*
+button cycles **pitched → flat → off** (it remembers your choice; `?roof=flat` in the viewer
+URL, or say *make the roof flat*):
+
+- **Pitched**: a 30° hipped tiled roof that follows the outline wing by wing (valleys
+  where wings meet, open over courtyards), with a flat top on very wide wings.
+- **Flat**: a concrete slab on the wall tops with a 0.9 m parapet.
+
 ## Floors and buildings
 
 A house with several floors is a **building**: one plan per floor, stacked.

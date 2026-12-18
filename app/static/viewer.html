@@ -68,7 +68,7 @@
       <button id="btnCalibrate">Calibrate scale</button>
     </div>
     <div class="row">
-      <button id="btnRoof" disabled title="Simple gable roof (assumed, not from the plan). Always on in VR unless you turn it off here.">Roof: off</button>
+      <button id="btnRoof" disabled title="Assumed roof, not from the plan: click for pitched (tiles), flat (concrete), off. Always on in VR unless you turn it off here.">Roof: off</button>
       <button id="btnEnv" hidden title="Daylight on the floors and airflow arrows">Light &amp; air: on</button>
     </div>
     <div class="row" id="floors" hidden></div>
@@ -398,8 +398,17 @@
     // in VR (so walking through feels like being inside a house). The button
     // overrides both. ---------------------------------------------------------
     const btnRoof = document.getElementById('btnRoof');
-    let roofNode = null;
-    let roofChoice = null; // null = automatic; true/false = the user's choice
+    // Two kinds of assumed roof come in the model: "roof" (pitched, tiles)
+    // and "roof_flat" (flat concrete slab with a parapet).
+    let roofNodes = { pitched: null, flat: null };
+    let roofNode = null;     // the one in use
+    let roofChoice = null;   // null = automatic; true/false = the user's choice
+    let roofStyle = (() => {
+      const asked = new URLSearchParams(location.search).get('roof');
+      if (asked === 'flat' || asked === 'pitched') return asked;
+      try { return localStorage.getItem('spatialCopilot.roofStyle') === 'flat' ? 'flat' : 'pitched'; }
+      catch (e) { return 'pitched'; }
+    })();
     function roofVisible() {
       if (roofChoice !== null) return roofChoice;
       return presenting();
@@ -411,20 +420,37 @@
         ceiling.visible = presenting() && !cutaway();
         ceiling.traverse(o => { if (o.isMesh) o.castShadow = false; });
       }
-      if (!roofNode) return;
-      roofNode.visible = roofVisible() && !cutaway();
-      btnRoof.textContent = `Roof: ${roofNode.visible ? 'on' : 'off'}${roofChoice === null ? ' (auto)' : ''}`;
+      if (!roofNodes.pitched && !roofNodes.flat) return;
+      if (!roofNodes[roofStyle]) roofStyle = roofNodes.pitched ? 'pitched' : 'flat';
+      roofNode = roofNodes[roofStyle];
+      const show = roofVisible() && !cutaway();
+      for (const [style, n] of Object.entries(roofNodes)) if (n) n.visible = show && style === roofStyle;
+      btnRoof.textContent = `Roof: ${show ? roofStyle : 'off'}${roofChoice === null ? ' (auto)' : ''}`;
+    }
+    function setRoofStyle(style) {
+      if (style !== 'flat' && style !== 'pitched') return;
+      roofStyle = style;
+      try { localStorage.setItem('spatialCopilot.roofStyle', style); } catch (e) { /* private mode */ }
     }
     function setupRoof(root) {
-      roofNode = root.getObjectByName('roof') || null;
-      btnRoof.disabled = !roofNode;
-      if (!roofNode) { btnRoof.textContent = 'Roof: none'; return; }
-      roofNode.traverse((o) => {
-        if (o.isMesh && o.material) { o.material.side = THREE.DoubleSide; o.castShadow = true; }
-      });
+      roofNodes = { pitched: root.getObjectByName('roof') || null, flat: root.getObjectByName('roof_flat') || null };
+      btnRoof.disabled = !roofNodes.pitched && !roofNodes.flat;
+      if (btnRoof.disabled) { roofNode = null; btnRoof.textContent = 'Roof: none'; return; }
+      for (const n of Object.values(roofNodes)) {
+        if (n) n.traverse((o) => {
+          if (o.isMesh && o.material) { o.material.side = THREE.DoubleSide; o.castShadow = true; }
+        });
+      }
       applyRoof();
     }
-    btnRoof.onclick = () => { roofChoice = !(roofNode && roofNode.visible); applyRoof(); };
+    // off -> pitched -> flat -> off
+    btnRoof.onclick = () => {
+      const shown = roofVisible() && !cutaway();
+      if (!shown) { roofChoice = true; setRoofStyle('pitched'); }
+      else if (roofStyle === 'pitched' && roofNodes.flat) setRoofStyle('flat');
+      else roofChoice = false;
+      applyRoof();
+    };
     renderer.xr.addEventListener('sessionstart', () => applyLevels());
     renderer.xr.addEventListener('sessionend', () => applyLevels());
 
@@ -823,7 +849,7 @@
         if (a.type === 'teleport') teleportTo(a.room);
         else if (a.type === 'route') drawRoute(a.points || [], a.exit);
         else if (a.type === 'highlight') markRooms(a.rooms || []);
-        else if (a.type === 'roof') { roofChoice = !!a.on; applyRoof(); }
+        else if (a.type === 'roof') { if (a.style) setRoofStyle(a.style); roofChoice = !!a.on; applyRoof(); }
         else if (a.type === 'view') { if (a.mode === 'top') topView(); else document.getElementById('btnReset').click(); }
         else if (a.type === 'reload') {
           const src = new URLSearchParams(location.search).get('src');

@@ -7,6 +7,11 @@ Two artefacts that read as errors in 2D and 3D:
   meets. A free wall end that runs on past a crossing wall by at most
   OVERHANG_MAX_M is cut back to that wall's outer face, so the two walls
   meet in a clean, filled corner.
+* Walls that stop short. A scan or the model can end an inner wall a little
+  before the wall it runs into, leaving a slit you can see through in 3D. A
+  free end that stops at most GAP_MAX_M short of a crossing wall is extended
+  to meet it. Wider gaps are left alone (they are usually doorways whose door
+  was not found), and so is any gap with a door or window in it.
 * Windows on top of windows. The model can find a long window and shorter
   ones inside it; they are merged into one.
 * Openings across a wall. A door read from its swing arc can come out
@@ -26,6 +31,7 @@ from app.models import NormalizedFloorplan, Point
 OVERHANG_MAX_M = 0.7      # longest corner overhang trimmed
 FREE_END_TOL_M = 0.08     # another wall closer than this to an end = joined there
 JAMB_TOL_M = 0.25         # an opening end this close to a wall end = a jamb
+GAP_MAX_M = 0.6           # longest gap closed: narrower than any doorway
 DEFAULT_T = 0.2
 
 
@@ -115,6 +121,78 @@ def trim_overhangs(fp: NormalizedFloorplan, max_m: float = OVERHANG_MAX_M) -> in
                 segs[i] = (a, (new.x, new.y), segs[i][2])
             trimmed += 1
     return trimmed
+
+
+def close_gaps(fp: NormalizedFloorplan, max_m: float = GAP_MAX_M) -> int:
+    """Extend free wall ends that stop just short of a crossing wall.
+
+    In place; wall indexes are unchanged (walls only get longer). The end is
+    moved to the crossing wall's centre line, so the two meet in a filled
+    junction. Returns the number of ends extended.
+    """
+    walls = fp.walls
+    segs = [((w.start.x, w.start.y), (w.end.x, w.end.y), w.thickness_m or DEFAULT_T)
+            for w in walls]
+    openings = [((o.start.x, o.start.y), (o.end.x, o.end.y)) for o in fp.openings]
+    closed = 0
+    for i, wall in enumerate(walls):
+        for end_attr in ("start", "end"):
+            a, b, ti = segs[i]
+            end, other = (a, b) if end_attr == "start" else (b, a)
+            length = math.dist(a, b)
+            if length < 0.3:
+                break
+            # Already joined: another wall reaches this end.
+            if any(k != i and _dist_point_seg(end, c, d) <= tk / 2 + FREE_END_TOL_M
+                   for k, (c, d, tk) in enumerate(segs)):
+                continue
+            outward = ((end[0] - other[0]) / length, (end[1] - other[1]) / length)
+            best = None
+            for k, (c, d, tk) in enumerate(segs):
+                if k == i:
+                    continue
+                sk = (d[0] - c[0], d[1] - c[1])
+                lk = math.hypot(*sk)
+                if lk < 1e-6:
+                    continue
+                # Crossing walls only (at least 60 degrees); a collinear break is
+                # more likely a doorway.
+                if abs(outward[0] * sk[0] + outward[1] * sk[1]) / lk > 0.5:
+                    continue
+                hit = _seg_intersection(end, outward, c, sk)
+                if hit is None:
+                    continue
+                t, u = hit
+                reach = tk / 2 + 0.05
+                if t <= 0 or not (-reach / lk <= u <= 1 + reach / lk):
+                    continue
+                gap = t - tk / 2
+                if gap <= 0.02 or gap > max_m:
+                    continue
+                if best is None or t < best[0]:
+                    best = (t, k)
+            if best is None:
+                continue
+            t, k = best
+            new = (end[0] + outward[0] * t, end[1] + outward[1] * t)
+            # Leave it open when a door or window sits in the gap.
+            mid = ((end[0] + new[0]) / 2, (end[1] + new[1]) / 2)
+            if any(_dist_point_seg(mid, oa, ob) <= 0.12 or
+                   _dist_point_seg(oa, end, new) <= 0.1 or _dist_point_seg(ob, end, new) <= 0.1
+                   for oa, ob in openings):
+                continue
+            # Nor bridge it if the way passes through a third wall.
+            if any(m not in (i, k) and _dist_point_seg(mid, segs[m][0], segs[m][1]) <= segs[m][2] / 2
+                   for m in range(len(segs))):
+                continue
+            point = Point(x=round(new[0], 4), y=round(new[1], 4))
+            setattr(wall, end_attr, point)
+            if end_attr == "start":
+                segs[i] = ((point.x, point.y), b, ti)
+            else:
+                segs[i] = (a, (point.x, point.y), ti)
+            closed += 1
+    return closed
 
 
 DOOR_MAX_M = 1.2  # a door turned onto its wall keeps at most this width
@@ -297,6 +375,10 @@ def tidy(fp: NormalizedFloorplan) -> list[str]:
     turned = align_crossing_openings(fp)
     if turned:
         notes.append(f"Turned {turned} door(s)/window(s) that crossed a wall to lie along it.")
+    joined = close_gaps(fp)
+    if joined:
+        notes.append(f"Closed {joined} small gap(s) where a wall stopped short of the wall "
+                     f"it meets (under {GAP_MAX_M:g} m; wider gaps are left as doorways).")
     trimmed = trim_overhangs(fp)
     if trimmed:
         notes.append(f"Trimmed {trimmed} wall end(s) running past a corner "

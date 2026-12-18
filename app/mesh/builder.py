@@ -55,6 +55,13 @@ class MeshOptions:
     include_anchors: bool = True
     roof_pitch_deg: float = 30.0
     roof_overhang_m: float = 0.4
+    # Wide wings get a flat top instead of a tall pyramid.
+    roof_max_rise_m: float = 3.0
+    # The flat concrete roof ("roof_flat" node, built alongside the pitched one).
+    flat_roof_slab_m: float = 0.15
+    flat_roof_overhang_m: float = 0.10
+    parapet_height_m: float = 0.9
+    parapet_thickness_m: float = 0.15
 
 
 @dataclass
@@ -309,6 +316,60 @@ def _wall_meshes(floorplan: NormalizedFloorplan, wall_geom, opts: MeshOptions):
 
 # --- Roof --------------------------------------------------------------------
 def _roof_mesh(wall_geom, floor_geom, opts: MeshOptions) -> trimesh.Trimesh | None:
+    """An assumed hipped roof that follows the outline, wing by wing (see
+    app/mesh/roof.py); the old single gable when the outline will not square up."""
+    from app.mesh.roof import hip_roof
+
+    parts = [g for g in (wall_geom, floor_geom) if g is not None and not g.is_empty]
+    if not parts:
+        return None
+    try:
+        built = hip_roof(unary_union(parts), opts.wall_height_m, opts.roof_pitch_deg,
+                         opts.roof_overhang_m, opts.roof_max_rise_m)
+    except Exception:  # noqa: BLE001 - odd geometry: fall back to the gable
+        built = None
+    if built is None:
+        return _gable_mesh(wall_geom, floor_geom, opts)
+    v, f = built
+    # Double-sided (seen from inside in VR). The underside gets its own copy of
+    # the vertices, or the shared normals cancel out and the roof shades flat.
+    verts = np.vstack([v, v])
+    faces = np.vstack([f, f[:, ::-1] + len(v)])
+    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    mesh.apply_transform(_TO_WORLD)
+    return mesh
+
+
+FLAT_ROOF_RGBA = [0.70, 0.69, 0.66, 1.0]   # concrete
+PITCHED_ROOF_RGBA = [0.55, 0.22, 0.16, 1.0]  # clay tiles
+
+
+def _flat_roof_mesh(wall_geom, floor_geom, opts: MeshOptions) -> trimesh.Trimesh | None:
+    """A flat reinforced-concrete roof: a slab over the outline (courtyards stay
+    open) with a low parapet wall round its edge, as on most flat-roofed houses."""
+    parts = [g for g in (wall_geom, floor_geom) if g is not None and not g.is_empty]
+    if not parts:
+        return None
+    lip = opts.flat_roof_overhang_m
+    with np.errstate(all="ignore"):  # mitred buffers warn on zero-length edges
+        outline = unary_union(parts).buffer(0.25, join_style=2).buffer(-0.25, join_style=2)
+        if outline.is_empty:
+            return None
+        slab_geom = outline.buffer(lip, join_style=2)
+        parapet_geom = slab_geom.difference(
+            outline.buffer(lip - opts.parapet_thickness_m, join_style=2))
+    meshes = []
+    for mesh in _extrude_to_world(slab_geom, opts.flat_roof_slab_m):
+        mesh.apply_translation([0.0, opts.wall_height_m, 0.0])
+        meshes.append(mesh)
+    if opts.parapet_height_m > 0 and not parapet_geom.is_empty:
+        for mesh in _extrude_to_world(parapet_geom, opts.parapet_height_m):
+            mesh.apply_translation([0.0, opts.wall_height_m + opts.flat_roof_slab_m, 0.0])
+            meshes.append(mesh)
+    return _combine(meshes)
+
+
+def _gable_mesh(wall_geom, floor_geom, opts: MeshOptions) -> trimesh.Trimesh | None:
     """A "fake" gable roof: the building outline's minimum rotated rectangle,
     ridge along its long side, eaves at wall height with an overhang, and the
     two gable ends closed. Not a survey of the real roof (plans do not show
@@ -443,14 +504,17 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
         _add_anchors(scene, floorplan, shift)
 
     if opts.include_roof:
-        roof = _roof_mesh(wall_geom, floor_geom, opts)
-        if roof is not None:
-            roof.apply_translation(shift)
-            _paint(roof, [0.55, 0.22, 0.16, 1.0])
-            scene.add_geometry(roof, node_name="roof", geom_name="roof")
-            warnings.append(
-                f"Roof: a simple {opts.roof_pitch_deg:g}° gable over the outline "
-                "(assumed; plans do not show the roof).")
+        # Both kinds of roof; the viewer shows one ("pitched" tiles or "flat" concrete).
+        for node, build, rgba in (("roof", _roof_mesh, PITCHED_ROOF_RGBA),
+                                  ("roof_flat", _flat_roof_mesh, FLAT_ROOF_RGBA)):
+            roof = build(wall_geom, floor_geom, opts)
+            if roof is not None:
+                roof.apply_translation(shift)
+                _paint(roof, rgba)
+                scene.add_geometry(roof, node_name=node, geom_name=node)
+        warnings.append(
+            f"Roof (assumed; plans do not show it): a {opts.roof_pitch_deg:g}° hipped roof "
+            "following the outline, or a flat concrete roof with a parapet.")
 
     if opts.include_ceiling:
         ceiling = _combine(_extrude_to_world(floor_geom, opts.slab_m))
@@ -632,10 +696,12 @@ def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = No
 
         if i == top_index:
             if opts.include_roof:
-                roof = _roof_mesh(wall_geom, floor_geom, level_opts)
-                if roof is not None:
-                    roof.apply_translation(lift)
-                    placed.append((i, "roof", roof, [0.55, 0.22, 0.16, 1.0]))
+                for node, build, rgba in (("roof", _roof_mesh, PITCHED_ROOF_RGBA),
+                                          ("roof_flat", _flat_roof_mesh, FLAT_ROOF_RGBA)):
+                    roof = build(wall_geom, floor_geom, level_opts)
+                    if roof is not None:
+                        roof.apply_translation(lift)
+                        placed.append((i, node, roof, rgba))
             if opts.include_ceiling and floor_geom is not None:
                 ceiling = _combine(_extrude_to_world(floor_geom, opts.slab_m))
                 if ceiling is not None:
@@ -674,7 +740,8 @@ def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = No
             matrix[:3, 3] = [x + shift[0], elevation + shift[1], -y + shift[2]]
             scene.graph.update(frame_to=name, frame_from=scene.graph.base_frame, matrix=matrix)
     if opts.include_roof:
-        warnings.append(f"Roof: a simple {opts.roof_pitch_deg:g}° gable over the top storey (assumed).")
+        warnings.append(f"Roof over the top storey (assumed): a {opts.roof_pitch_deg:g}° hipped roof, "
+                        "or a flat concrete roof with a parapet.")
     return scene, warnings
 
 
