@@ -170,11 +170,22 @@ def _plan_geometry(floorplan: NormalizedFloorplan, opts: MeshOptions):
     """
     wall_parts = [_wall_polygon(w, _thickness(w, opts)) for w in floorplan.walls]
     if opts.include_openings:
+        walls_only = unary_union(wall_parts) if wall_parts else None
         for opening in _anchored_openings(floorplan, opts):
-            filler = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts),
-                                      margin=0.0)
-            if filler is not None:
-                wall_parts.append(filler)
+            thick = _opening_thickness(floorplan, opening, opts)
+            filler = _opening_polygon(opening, thick, margin=0.0)
+            if filler is None:
+                continue
+            wall_parts.append(filler)
+            # A detected opening often stops a few centimetres short of the
+            # wall beside it: close that slit (up to SLIT_MAX_M), or it shows as
+            # a full-height crack next to the door or window.
+            if walls_only is not None:
+                longer = _opening_polygon(opening, thick, margin=0.0, along=SLIT_MAX_M)
+                extra = longer.difference(filler)
+                for piece in getattr(extra, "geoms", [extra]):
+                    if not piece.is_empty and piece.intersects(walls_only):
+                        wall_parts.append(piece)
     wall_geom = unary_union(wall_parts) if wall_parts else None
 
     floor_geom = None
@@ -238,8 +249,12 @@ def _extrude_to_world(geom, height: float) -> list[trimesh.Trimesh]:
 
 
 # --- Openings ---------------------------------------------------------------
+SLIT_MAX_M = 0.12  # gap between an opening's end and a wall that is closed
+
+
 def _opening_polygon(opening, thickness: float,
-                     margin: float = OPENING_CUT_MARGIN_M) -> Polygon | None:
+                     margin: float = OPENING_CUT_MARGIN_M,
+                     along: float = OPENING_LENGTH_MARGIN_M) -> Polygon | None:
     """2D footprint of a door/window void: the gap segment, wall-thickness wide."""
     start = (opening.start.x, opening.start.y)
     end = (opening.end.x, opening.end.y)
@@ -251,17 +266,73 @@ def _opening_polygon(opening, thickness: float,
     # slightly shorter than the actual gap, which would leave stubs in the doorway.
     ux = (end[0] - start[0]) / length
     uy = (end[1] - start[1]) / length
-    start = (start[0] - ux * OPENING_LENGTH_MARGIN_M, start[1] - uy * OPENING_LENGTH_MARGIN_M)
-    end = (end[0] + ux * OPENING_LENGTH_MARGIN_M, end[1] + uy * OPENING_LENGTH_MARGIN_M)
+    start = (start[0] - ux * along, start[1] - uy * along)
+    end = (end[0] + ux * along, end[1] + uy * along)
 
     line = LineString([start, end])
     return line.buffer(thickness / 2.0 + margin, cap_style=2)
+
+
+CORNER_JAMB_M = 0.08   # solid wall kept between an opening and a crossing wall
+FREE_END_JAMB_M = 0.15  # pier closing an opening that runs off the end of its wall
+
+
+def _closed_ends(floorplan: NormalizedFloorplan, opening, footprint, opts: MeshOptions, walls):
+    """The cut of one opening, kept inside its wall.
+
+    * Corners: where the opening runs into a wall that crosses it (a corner,
+      or a partition meeting the window), the cut stops CORNER_JAMB_M short,
+      so the corner stays solid instead of being cut open.
+    * Free ends: where nothing continues the opening's wall line (no wall, no
+      other opening), the cut stops FREE_END_JAMB_M short; the wall filled in
+      across the opening then closes that end with a small pier, instead of a
+      sill and a lintel sticking out with nothing at the end.
+    """
+    import math
+
+    from shapely.geometry import Point as ShapelyPoint
+
+    ox, oy = opening.end.x - opening.start.x, opening.end.y - opening.start.y
+    length = math.hypot(ox, oy)
+    if length < 1e-6:
+        return footprint
+    ux, uy = ox / length, oy / length
+    crossing = []
+    for wall, poly in walls:
+        wx, wy = wall.end.x - wall.start.x, wall.end.y - wall.start.y
+        wl = math.hypot(wx, wy)
+        if wl > 1e-6 and abs((wx * ux + wy * uy) / wl) < 0.7:
+            crossing.append(poly)
+    if crossing:
+        guard = unary_union(crossing).buffer(CORNER_JAMB_M, join_style=2)
+        if guard.intersects(footprint):
+            footprint = footprint.difference(guard)
+
+    others = [_opening_polygon(o, 0.3, margin=0.0) for o in floorplan.openings if o is not opening]
+    shorten = {}
+    for name, point, sign in (("start", opening.start, -1), ("end", opening.end, 1)):
+        probe = ShapelyPoint(point.x + sign * ux * 0.25, point.y + sign * uy * 0.25)
+        continued = any(poly.distance(probe) < 0.05 for _, poly in walls) or any(
+            p is not None and p.distance(probe) < 0.05 for p in others)
+        if not continued:
+            shorten[name] = FREE_END_JAMB_M + OPENING_LENGTH_MARGIN_M
+    if shorten:
+        a = (opening.start.x + ux * shorten.get("start", -OPENING_LENGTH_MARGIN_M),
+             opening.start.y + uy * shorten.get("start", -OPENING_LENGTH_MARGIN_M))
+        b = (opening.end.x - ux * shorten.get("end", -OPENING_LENGTH_MARGIN_M),
+             opening.end.y - uy * shorten.get("end", -OPENING_LENGTH_MARGIN_M))
+        if (b[0] - a[0]) * ux + (b[1] - a[1]) * uy <= 0.2:
+            return None  # nothing sensible left to cut
+        band = LineString([a, b]).buffer(10.0, cap_style=2)  # keep only this stretch along the wall
+        footprint = footprint.intersection(band)
+    return None if footprint.is_empty or footprint.area < 1e-4 else footprint
 
 
 def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
     """(z0, z1, footprint) for every opening that can be cut."""
     cuts = []
     top = max(0.0, opts.wall_height_m)
+    walls = [(w, _wall_polygon(w, _thickness(w, opts))) for w in floorplan.walls]
     for opening in _anchored_openings(floorplan, opts):
         # Heights from the source (IFC) when it has them, else the defaults.
         if opening.kind == "door":
@@ -273,6 +344,8 @@ def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
         if z1 - z0 <= 1e-3:
             continue
         footprint = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts))
+        if footprint is not None:
+            footprint = _closed_ends(floorplan, opening, footprint, opts, walls)
         if footprint is not None:
             cuts.append((z0, z1, footprint))
     return cuts

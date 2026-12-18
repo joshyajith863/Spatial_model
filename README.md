@@ -190,6 +190,14 @@ How it fits together:
   anything but `localhost`, the same as WebXR (see *Running on your local network*). Allow the
   microphone once before entering VR: the permission prompt can hide behind the headset view.
 
+## Window and door ends
+
+An opening is cut only inside its wall:
+
+* **Corners.** Where a window or door runs into a crossing wall, the cut stops 8 cm short, so the corner stays solid.
+* **Free ends.** Where an opening runs past the end of its wall with nothing beyond it, a 15 cm pier closes that end. Without it, a sill and lintel would hang open.
+* **Slits.** A gap of up to 12 cm between an opening and the wall next to it is filled in, so it does not show as a full-height crack.
+
 ## Roof (assumed)
 
 Plans do not show the roof, so the 3D/VR model carries two assumed ones and the *Roof*

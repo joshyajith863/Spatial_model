@@ -160,3 +160,48 @@ def test_roof_follows_an_l_shaped_outline():
     # A wide house gets a flat top instead of a tall pyramid.
     v, _ = hip_roof(box(0, 0, 30, 30), 3.0, max_rise=3.0)
     assert v[:, 2].max() <= 3.0 + 3.0 + 1e-6
+
+
+def _box_with(opening, walls=None):
+    return NormalizedFloorplan(
+        source_format="test",
+        bounds=(0, 0, 6, 4),
+        walls=walls or [_wall(0, 0, 6, 0), _wall(6, 0, 6, 4), _wall(6, 4, 0, 4), _wall(0, 4, 0, 0)],
+        openings=[opening],
+        rooms=[Room(id="r1", label="Room", polygon=_rect(0, 0, 6, 4), area_m2=24.0)],
+    )
+
+
+def _cut_x_range(fp):
+    from app.mesh.builder import _opening_cuts
+    cuts = _opening_cuts(fp, MeshOptions())
+    assert len(cuts) == 1
+    minx, _, maxx, _ = cuts[0][2].bounds
+    return minx, maxx
+
+
+def test_window_running_into_a_corner_keeps_the_corner_solid():
+    # Window drawn right up to the corner wall's centre line.
+    win = Opening(kind="window", start=Point(x=0.0, y=0.0), end=Point(x=2.0, y=0.0), width_m=2.0)
+    minx, maxx = _cut_x_range(_box_with(win))
+    t = MeshOptions().wall_thickness_m
+    assert minx >= t / 2 + 0.05  # a pier is left beside the crossing wall
+    assert maxx >= 2.0
+
+
+def test_window_off_the_end_of_its_wall_gets_a_closing_pier():
+    # The front wall stops at x=4; the window runs on to x=5.5 with nothing beyond.
+    walls = [_wall(0, 0, 4, 0), _wall(0, 4, 0, 0), _wall(0, 4, 6, 4)]
+    win = Opening(kind="window", start=Point(x=3.0, y=0.0), end=Point(x=5.5, y=0.0), width_m=2.5)
+    minx, maxx = _cut_x_range(_box_with(win, walls))
+    assert maxx <= 5.5 - 0.1
+
+
+def test_slit_between_door_and_wall_is_closed():
+    from app.mesh.builder import _plan_geometry
+    # The wall stops 8 cm before the door: that slit must be filled, not left as a crack.
+    walls = [_wall(0, 0, 2.0, 0), _wall(3.08, 0, 6, 0), _wall(6, 0, 6, 4), _wall(6, 4, 0, 4), _wall(0, 4, 0, 0)]
+    door = Opening(kind="door", start=Point(x=2.0, y=0.0), end=Point(x=3.0, y=0.0), width_m=1.0)
+    wall_geom, _ = _plan_geometry(_box_with(door, walls), MeshOptions())[:2]
+    from shapely.geometry import Point as SP
+    assert wall_geom.contains(SP(3.04, 0.0))
