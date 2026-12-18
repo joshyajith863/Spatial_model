@@ -200,6 +200,21 @@ URL, or say *make the roof flat*):
   where wings meet, open over courtyards), with a flat top on very wide wings.
 - **Flat**: a concrete slab on the wall tops with a 0.9 m parapet.
 
+## Look: textured walls and outdoors (optional)
+
+Two viewer buttons make VR feel less like a grey model; both are drawn in the browser
+(no downloads, works offline and on a headset) and remembered between visits:
+
+- **Walls: textured**: plastered walls and ceilings, wooden floors and stairs, clay tiles on
+  the pitched roof, concrete on the flat one. (`?look=textured`, or say *textured walls*.)
+- **Outdoors**: sky, grass, hills, trees, coconut palms and shrubs around the house, kept
+  clear of the walls. Automatic = on in VR, off on the desktop. (`?outdoors=on|off`, or
+  say *show the trees*.)
+
+Cost: about 18 draw calls and 27k triangles for the Duplex with everything on (7 draw
+calls plain), four small textures, no real-time shadows: well within what a standalone
+headset like a Quest renders at full frame rate.
+
 ## Floors and buildings
 
 A house with several floors is a **building**: one plan per floor, stacked.

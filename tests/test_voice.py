@@ -222,3 +222,13 @@ def test_light_and_air_answers(bp):
     assert answer["intent"] == "ventilation" and answer["reply"]
     answer = say(bp, "which rooms are dark")
     assert answer["intent"] == "dark_rooms" and answer["reply"]
+
+
+def test_scenery_and_roof_style_commands(bp):
+    answer = say(bp, "show the trees")
+    assert answer["intent"] == "scenery" and action(answer, "outdoors") == {"type": "outdoors", "on": True}
+    assert action(say(bp, "hide the garden"), "outdoors")["on"] is False
+    assert action(say(bp, "textured walls"), "look")["textured"] is True
+    assert action(say(bp, "plain walls"), "look")["textured"] is False
+    roof = action(say(bp, "make the roof flat"), "roof")
+    assert roof == {"type": "roof", "on": True, "style": "flat"}

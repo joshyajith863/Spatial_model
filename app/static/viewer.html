@@ -69,6 +69,12 @@
     </div>
     <div class="row">
       <button id="btnRoof" disabled title="Assumed roof, not from the plan: click for pitched (tiles), flat (concrete), off. Always on in VR unless you turn it off here.">Roof: off</button>
+    </div>
+    <div class="row">
+      <button id="btnLook" title="Plastered walls, wooden floors, tiled or concrete roof (made up, for the look)">Walls: plain</button>
+      <button id="btnOutdoors" title="Sky, grass, trees and palms around the house. Automatic: on in VR.">Outdoors: off (auto)</button>
+    </div>
+    <div class="row">
       <button id="btnEnv" hidden title="Daylight on the floors and airflow arrows">Light &amp; air: on</button>
     </div>
     <div class="row" id="floors" hidden></div>
@@ -199,6 +205,9 @@
           }
           clearRoute();
           setupFloors();
+          applyLook();
+          flora.clear();      // trees placed around this building
+          applySurroundings();
           if (envReport) drawEnvironment(envReport);
           onModelReady();
           const info = describe(model);
@@ -379,18 +388,360 @@
 
     // ---- In a headset: a sky and open ground outside the windows, instead of
     // the dark workspace the desktop view uses. ------------------------------
+    const btnLook = document.getElementById('btnLook'), btnOutdoors = document.getElementById('btnOutdoors');
     const SKY = new THREE.Color(0xbcd6ea), WORKSPACE = new THREE.Color(0x14161a);
     const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 48),
       new THREE.MeshLambertMaterial({ color: 0x8d9a78 }));
     ground.rotation.x = -Math.PI / 2; ground.position.y = -0.02; ground.visible = false;
     scene.add(ground);
-    function applySurroundings() {
-      const vr = presenting();
-      scene.background = vr ? SKY : WORKSPACE;
-      ground.visible = vr; grid.visible = !vr;
-      // Inside, the ceiling faces down: light it from below too, or it reads black.
-      hemi.groundColor.set(vr ? 0xb8b2a6 : 0x30323a);
+
+    // ---- Look: optional textured materials and natural surroundings. -------
+    // Everything is drawn here (canvas textures, simple shapes): nothing to
+    // download, works offline and in a headset. Both are optional; the choice
+    // is remembered (?look=textured|plain, ?outdoors=on|off|auto override it).
+    const LOOK_KEY = 'spatialCopilot.look', OUT_KEY = 'spatialCopilot.outdoors';
+    function stored(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+    function store(key, value) {
+      try { value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch (e) { /* private mode */ }
     }
+    let lookTextured = (query.get('look') || stored(LOOK_KEY)) === 'textured';
+    let outdoorsChoice = (() => {
+      const v = query.get('outdoors') || stored(OUT_KEY);
+      return v === 'on' ? true : v === 'off' ? false : null;  // null = automatic (on in VR)
+    })();
+
+    function rng(seed) {  // mulberry32: the same trees every time
+      return () => {
+        seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+        let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+    }
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    function canvasTexture(size, paint, metres) {
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      paint(c.getContext('2d'), size);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = maxAniso;
+      tex.userData.metres = metres;  // one repeat covers this many metres
+      return tex;
+    }
+    function speckle(g, size, r, base, spread, count, alpha = 0.18) {
+      g.fillStyle = base; g.fillRect(0, 0, size, size);
+      for (let i = 0; i < count; i++) {
+        const v = Math.floor((r() - 0.5) * spread);
+        g.fillStyle = v > 0 ? `rgba(255,255,255,${alpha * v / spread * 2})` : `rgba(0,0,0,${alpha * -v / spread * 2})`;
+        const s = 1 + r() * 1.2;
+        g.fillRect(r() * size, r() * size, s, s);
+      }
+    }
+    const TEXTURES = {};
+    function textures() {
+      if (TEXTURES.plaster) return TEXTURES;
+      TEXTURES.plaster = canvasTexture(256, (g, n) => {
+        const r = rng(7);
+        speckle(g, n, r, '#eee9df', 40, 7000, 0.05);
+      }, 1.6);
+      TEXTURES.wood = canvasTexture(512, (g, n) => {
+        const r = rng(11), planks = 6, w = n / planks;
+        for (let p = 0; p < planks; p++) {
+          const tone = 150 + Math.floor(r() * 40);
+          g.fillStyle = `rgb(${tone},${Math.floor(tone * 0.72)},${Math.floor(tone * 0.48)})`;
+          g.fillRect(0, p * w, n, w);
+          for (let k = 0; k < 26; k++) {  // grain
+            g.strokeStyle = `rgba(70,40,20,${0.05 + r() * 0.1})`; g.lineWidth = 0.6 + r();
+            const y0 = p * w + r() * w, amp = 1 + r() * 3, ph = r() * 6;
+            g.beginPath();
+            for (let x = 0; x <= n; x += 8) g.lineTo(x, y0 + Math.sin(x / 40 + ph) * amp);
+            g.stroke();
+          }
+          g.fillStyle = 'rgba(40,22,10,0.55)'; g.fillRect(0, p * w, n, 1.5);  // joints
+          const cut = r() * n;
+          g.fillRect(cut, p * w, 1.5, w);
+        }
+      }, 1.2);
+      TEXTURES.tiles = canvasTexture(256, (g, n) => {  // clay roof tiles
+        const r = rng(5), rows = 8, cols = 6, h = n / rows, w = n / cols;
+        g.fillStyle = '#6e2c1c'; g.fillRect(0, 0, n, n);
+        for (let row = 0; row < rows; row++) {
+          for (let col = -1; col <= cols; col++) {
+            const x = col * w + (row % 2) * w / 2, y = row * h;
+            const tone = 150 + Math.floor(r() * 45);
+            const grd = g.createLinearGradient(x, 0, x + w, 0);
+            grd.addColorStop(0, `rgb(${tone - 50},${Math.floor(tone * 0.38) - 15},${Math.floor(tone * 0.25) - 10})`);
+            grd.addColorStop(0.45, `rgb(${tone},${Math.floor(tone * 0.45)},${Math.floor(tone * 0.3)})`);
+            grd.addColorStop(1, `rgb(${tone - 60},${Math.floor(tone * 0.36) - 20},${Math.floor(tone * 0.24) - 12})`);
+            g.fillStyle = grd;
+            g.beginPath(); g.moveTo(x + 1, y); g.lineTo(x + w - 1, y); g.lineTo(x + w - 1, y + h - 4);
+            g.quadraticCurveTo(x + w / 2, y + h + 2, x + 1, y + h - 4); g.closePath(); g.fill();
+            g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(x, y + h - 3, w, 3);
+          }
+        }
+      }, 1.4);
+      TEXTURES.concrete = canvasTexture(256, (g, n) => {
+        const r = rng(3);
+        speckle(g, n, r, '#b4b2ac', 60, 14000, 0.2);
+        g.strokeStyle = 'rgba(60,60,60,0.12)';
+        for (let i = 0; i < 6; i++) { g.beginPath(); g.moveTo(r() * n, r() * n); g.lineTo(r() * n, r() * n); g.stroke(); }
+      }, 2.0);
+      TEXTURES.grass = canvasTexture(512, (g, n) => {
+        const r = rng(17);
+        g.fillStyle = '#5f7f3a'; g.fillRect(0, 0, n, n);
+        for (let i = 0; i < 26000; i++) {
+          const h = 70 + r() * 40, l = 22 + r() * 22;
+          g.strokeStyle = `hsla(${h},${35 + r() * 25}%,${l}%,0.55)`;
+          const x = r() * n, y = r() * n;
+          g.beginPath(); g.moveTo(x, y); g.lineTo(x + (r() - .5) * 3, y - 2 - r() * 4); g.stroke();
+        }
+        for (let i = 0; i < 40; i++) {  // worn patches
+          const grd = g.createRadialGradient(0, 0, 0, 0, 0, 20 + r() * 40);
+          grd.addColorStop(0, 'rgba(140,125,80,0.18)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+          g.save(); g.translate(r() * n, r() * n); g.fillStyle = grd; g.fillRect(-60, -60, 120, 120); g.restore();
+        }
+      }, 4.0);
+      return TEXTURES;
+    }
+
+    // Texture coordinates in metres, on each face's own plane: along the wall
+    // and up it, along the roof slope, across the floor.
+    const _n = new THREE.Vector3(), _t = new THREE.Vector3(), _b = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+    const _p = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    const _e1 = new THREE.Vector3(), _e2 = new THREE.Vector3();
+    function planarUVs(mesh, metres) {
+      let geo = mesh.geometry;
+      if (geo.index) geo = geo.toNonIndexed();
+      geo = geo.clone();
+      mesh.updateMatrixWorld(true);
+      const pos = geo.attributes.position, uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i += 3) {
+        for (let k = 0; k < 3; k++) _p[k].fromBufferAttribute(pos, i + k).applyMatrix4(mesh.matrixWorld);
+        _n.crossVectors(_e1.subVectors(_p[1], _p[0]), _e2.subVectors(_p[2], _p[0])).normalize();
+        if (Math.abs(_n.y) > 0.98) { _t.set(1, 0, 0); _b.set(0, 0, 1); }
+        else { _t.crossVectors(UP, _n).normalize(); _b.crossVectors(_n, _t).normalize(); if (_b.y < 0) _b.negate(); }
+        for (let k = 0; k < 3; k++) {
+          uv[(i + k) * 2] = _p[k].dot(_t) / metres;
+          uv[(i + k) * 2 + 1] = _p[k].dot(_b) / metres;
+        }
+      }
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.computeVertexNormals();
+      return geo;
+    }
+    // A slab's underside is the ceiling below: plaster, not floorboards.
+    // Reorders the triangles so up/side faces come first (group 0) and the
+    // down-facing ones after them (group 1).
+    function splitUndersides(geo) {
+      const nrm = geo.attributes.normal, keep = [], under = [];
+      for (let i = 0; i < nrm.count; i += 3) (nrm.getY(i) < -0.7 ? under : keep).push(i);
+      const out = new THREE.BufferGeometry();
+      for (const name of ['position', 'normal', 'uv']) {
+        const src = geo.attributes[name], size = src.itemSize, arr = new Float32Array(src.count * size);
+        let k = 0;
+        for (const i of [...keep, ...under]) for (let v = 0; v < 3; v++) for (let c = 0; c < size; c++) arr[k++] = src.array[(i + v) * size + c];
+        out.setAttribute(name, new THREE.BufferAttribute(arr, size));
+      }
+      out.addGroup(0, keep.length * 3, 0);
+      out.addGroup(keep.length * 3, under.length * 3, 1);
+      return out;
+    }
+    function lookKind(obj) {
+      for (let o = obj; o && o !== model; o = o.parent) {
+        const name = o.name || '';
+        if (/(^|_)(walls|ceiling)$/.test(name)) return 'plaster';
+        if (/(^|_)(floors|stairs)$/.test(name)) return 'wood';
+        if (name === 'roof') return 'tiles';
+        if (name === 'roof_flat') return 'concrete';
+      }
+      return null;
+    }
+    const lookMaterials = {};
+    function applyLook() {
+      btnLook.textContent = `Walls: ${lookTextured ? 'textured' : 'plain'}`;
+      if (!model) return;
+      model.traverse((o) => {
+        if (!o.isMesh) return;
+        const kind = lookKind(o);
+        if (!kind) return;
+        if (!o.userData.plain) o.userData.plain = { material: o.material, geometry: o.geometry };
+        if (!lookTextured) { o.material = o.userData.plain.material; o.geometry = o.userData.plain.geometry; return; }
+        const tex = textures()[kind];
+        if (!o.userData.textured) {
+          const geo = planarUVs(o, tex.userData.metres);
+          o.userData.textured = kind === 'wood' ? splitUndersides(geo) : geo;
+        }
+        o.geometry = o.userData.textured;
+        const material = (k) => lookMaterials[k] = lookMaterials[k] || new THREE.MeshStandardMaterial({
+          map: textures()[k], roughness: k === 'tiles' ? 0.75 : 0.9, metalness: 0, side: THREE.DoubleSide,
+        });
+        o.material = kind === 'wood' ? [material('wood'), material('plaster')] : material(kind);
+      });
+    }
+
+    // Natural surroundings: sky, grass, hills, trees, palms and shrubs.
+    const outdoors = new THREE.Group();
+    outdoors.visible = false;
+    scene.add(outdoors);
+    const HORIZON = new THREE.Color(0xdde8ee);
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(420, 32, 16), new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      uniforms: { top: { value: new THREE.Color(0x4f8fd6) }, horizon: { value: HORIZON }, below: { value: new THREE.Color(0x9fae8a) } },
+      vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 below; varying vec3 vDir;
+        void main(){ float h = vDir.y;
+          vec3 c = h > 0.0 ? mix(horizon, top, pow(h, 0.55)) : mix(horizon, below, min(1.0, -h * 6.0));
+          gl_FragColor = vec4(c, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    skyDome.renderOrder = -1;
+    outdoors.add(skyDome);
+    let grass = null, flora = new THREE.Group();
+    outdoors.add(flora);
+    function instanced(geo, mat, matrices, colours) {
+      const m = new THREE.InstancedMesh(geo, mat, matrices.length);
+      matrices.forEach((mx, i) => { m.setMatrixAt(i, mx); if (colours) m.setColorAt(i, colours[i]); });
+      m.instanceMatrix.needsUpdate = true;
+      return m;
+    }
+    function buildOutdoors() {
+      flora.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); } });
+      flora.clear();
+      if (!grass) {
+        const tex = textures().grass;
+        const g = tex.clone(); g.needsUpdate = true; g.repeat.set(600 / tex.userData.metres, 600 / tex.userData.metres);
+        grass = new THREE.Mesh(new THREE.CircleGeometry(300, 64), new THREE.MeshLambertMaterial({ map: g }));
+        grass.rotation.x = -Math.PI / 2; grass.position.y = -0.03;
+        outdoors.add(grass);
+      }
+      const r = rng(42);
+      const mat = (c) => new THREE.MeshStandardMaterial({ color: c, flatShading: true, roughness: 1, metalness: 0 });
+      const M = () => new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler();
+      const V = (x, y, z) => new THREE.Vector3(x, y, z), S = (x, y, z) => new THREE.Vector3(x, y, z);
+
+      // Hills on the horizon.
+      const hills = [], hillCol = [];
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2 + r() * 0.3, d = 190 + r() * 80, sx = 40 + r() * 50, sy = 12 + r() * 22;
+        hills.push(M().compose(V(Math.cos(a) * d, -sy * 0.3, Math.sin(a) * d), Q.identity(), S(sx, sy, sx * (0.7 + r() * 0.6))));
+        hillCol.push(new THREE.Color().setHSL(0.27 + r() * 0.06, 0.25, 0.32 + r() * 0.08));
+      }
+      flora.add(instanced(new THREE.SphereGeometry(1, 14, 8), mat(0xffffff), hills, hillCol));
+
+      // Keep clear of the building: a point is free if nothing of the model is
+      // under it, or within `gap` metres of it.
+      const solids = [];
+      model?.traverse((o) => { if (o.isMesh && lookKind(o)) solids.push(o); });
+      const down = new THREE.Vector3(0, -1, 0), ray = new THREE.Raycaster();
+      const over = (x, z) => { ray.set(V(x, 80, z), down); return ray.intersectObjects(solids, false).length > 0; };
+      const clear = (x, z, gap) => {
+        if (over(x, z)) return false;
+        for (let k = 0; k < 8; k++) {
+          const a = k * Math.PI / 4;
+          if (over(x + Math.cos(a) * gap, z + Math.sin(a) * gap)) return false;
+        }
+        return true;
+      };
+      const box = new THREE.Box3();
+      if (model) box.setFromObject(model); else box.set(V(-5, 0, -5), V(5, 3, 5));
+      const size = box.getSize(new THREE.Vector3()), centre = box.getCenter(new THREE.Vector3());
+      const reach = Math.hypot(size.x, size.z) / 2;
+      const spots = [];
+      function place(count, minD, maxD, gap, spacing) {
+        const out = [];
+        for (let tries = 0; out.length < count && tries < count * 30; tries++) {
+          const a = r() * Math.PI * 2, d = minD + Math.pow(r(), 0.8) * (maxD - minD);
+          const x = centre.x + Math.cos(a) * d, z = centre.z + Math.sin(a) * d;
+          if (spots.some(([sx, sz, s]) => Math.hypot(sx - x, sz - z) < Math.max(s, spacing))) continue;
+          if (!clear(x, z, gap)) continue;
+          spots.push([x, z, spacing]); out.push([x, z]);
+        }
+        return out;
+      }
+
+      // Round-crowned trees.
+      const trunks = [], crowns = [], crownCol = [];
+      for (const [x, z] of place(38, reach * 0.5 + 5, reach + 55, 4.5, 4)) {
+        const h = 2.2 + r() * 2.2, w = 0.8 + r() * 0.6;
+        trunks.push(M().compose(V(x, 0, z), Q.identity(), S(w, h, w)));
+        const crown = 1.6 + r() * 1.6;
+        for (let k = 0; k < 3; k++) {
+          const ox = (r() - .5) * crown * 0.9, oz = (r() - .5) * crown * 0.9;
+          E.set(r() * 3, r() * 3, r() * 3);
+          crowns.push(M().compose(V(x + ox, h + crown * (0.55 + r() * 0.4), z + oz), Q.setFromEuler(E),
+            S(crown * (0.8 + r() * 0.4), crown * (0.7 + r() * 0.3), crown * (0.8 + r() * 0.4))));
+          crownCol.push(new THREE.Color().setHSL(0.24 + r() * 0.08, 0.38 + r() * 0.2, 0.22 + r() * 0.12));
+        }
+      }
+      const trunkGeo = new THREE.CylinderGeometry(0.13, 0.2, 1, 7).translate(0, 0.5, 0);
+      flora.add(instanced(trunkGeo, mat(0x6b5444), trunks));
+      flora.add(instanced(new THREE.IcosahedronGeometry(1, 1), mat(0xffffff), crowns, crownCol));
+
+      // Coconut palms: a leaning trunk and a crown of drooping fronds.
+      const palmTrunks = [], fronds = [], frondCol = [], nuts = [];
+      for (const [x, z] of place(24, reach * 0.5 + 4, reach + 45, 4, 3.5)) {
+        const h = 5.5 + r() * 4, leanA = r() * Math.PI * 2, lean = 0.06 + r() * 0.14;
+        const dir = V(Math.cos(leanA) * lean, 1, Math.sin(leanA) * lean).normalize();
+        palmTrunks.push(M().compose(V(x, 0, z), new THREE.Quaternion().setFromUnitVectors(UP, dir), S(0.9, h, 0.9)));
+        const top = V(x, 0, z).addScaledVector(dir, h);
+        const n = 9 + Math.floor(r() * 4);
+        for (let k = 0; k < n; k++) {
+          const yaw = (k / n) * Math.PI * 2 + r() * 0.3, droop = 0.25 + r() * 0.5;
+          E.set(0, yaw, -droop, 'YXZ');
+          fronds.push(M().compose(top, new THREE.Quaternion().setFromEuler(E), S(2.4 + r() * 1.2, 1, 1)));
+          frondCol.push(new THREE.Color().setHSL(0.22 + r() * 0.06, 0.5, 0.25 + r() * 0.1));
+        }
+        nuts.push(M().compose(top.clone().add(V(0, -0.35, 0)), Q.identity(), S(0.45, 0.4, 0.45)));
+      }
+      const palmGeo = new THREE.CylinderGeometry(0.11, 0.17, 1, 6).translate(0, 0.5, 0);
+      flora.add(instanced(palmGeo, mat(0x8a7a64), palmTrunks));
+      // A frond: a long leaf that narrows to a tip, starting at the trunk top.
+      const frondGeo = new THREE.BufferGeometry();
+      frondGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+        0, 0, -0.06, 0.35, 0.05, -0.3, 1, -0.12, 0, 0, 0, 0.06, 0.35, 0.05, 0.3, 1, -0.12, 0,
+        0, 0, -0.06, 1, -0.12, 0, 0, 0, 0.06], 3));
+      frondGeo.computeVertexNormals();
+      const frondMat = mat(0xffffff); frondMat.side = THREE.DoubleSide;
+      flora.add(instanced(frondGeo, frondMat, fronds, frondCol));
+      flora.add(instanced(new THREE.IcosahedronGeometry(1, 0), mat(0x5a4a26), nuts));
+
+      // Shrubs close to the house.
+      const shrubs = [], shrubCol = [];
+      for (const [x, z] of place(22, reach * 0.4, reach + 8, 1.8, 1.6)) {
+        const s = 0.45 + r() * 0.55;
+        E.set(r() * 3, r() * 3, r() * 3);
+        shrubs.push(M().compose(V(x, s * 0.55, z), Q.setFromEuler(E), S(s * 1.3, s, s * 1.3)));
+        shrubCol.push(new THREE.Color().setHSL(0.25 + r() * 0.1, 0.4, 0.2 + r() * 0.12));
+      }
+      flora.add(instanced(new THREE.IcosahedronGeometry(1, 1), mat(0xffffff), shrubs, shrubCol));
+    }
+    function outdoorsOn() { return outdoorsChoice !== null ? outdoorsChoice : presenting(); }
+    function applySurroundings() {
+      const vr = presenting(), nature = outdoorsOn();
+      if (nature && !flora.children.length) buildOutdoors();
+      outdoors.visible = nature;
+      scene.background = nature ? HORIZON : vr ? SKY : WORKSPACE;
+      scene.fog = nature ? new THREE.Fog(HORIZON, 45, 330) : null;
+      ground.visible = vr && !nature; grid.visible = !vr && !nature;
+      // Inside, the ceiling faces down: light it from below too, or it reads black.
+      hemi.color.set(nature ? 0xd7e6ff : 0xffffff);
+      hemi.groundColor.set(vr ? 0xb8b2a6 : nature ? 0x7d8566 : 0x30323a);
+      sun.color.set(nature ? 0xfff0d8 : 0xffffff);
+      btnOutdoors.textContent = `Outdoors: ${nature ? 'on' : 'off'}${outdoorsChoice === null ? ' (auto)' : ''}`;
+    }
+    btnLook.onclick = () => {
+      lookTextured = !lookTextured;
+      store(LOOK_KEY, lookTextured ? 'textured' : 'plain');
+      applyLook();
+    };
+    btnOutdoors.onclick = () => {
+      outdoorsChoice = !outdoorsOn();
+      store(OUT_KEY, outdoorsChoice ? 'on' : 'off');
+      applySurroundings();
+    };
     renderer.xr.addEventListener('sessionstart', applySurroundings);
     renderer.xr.addEventListener('sessionend', applySurroundings);
 
@@ -849,6 +1200,8 @@
         if (a.type === 'teleport') teleportTo(a.room);
         else if (a.type === 'route') drawRoute(a.points || [], a.exit);
         else if (a.type === 'highlight') markRooms(a.rooms || []);
+        else if (a.type === 'outdoors') { outdoorsChoice = !!a.on; store(OUT_KEY, a.on ? 'on' : 'off'); applySurroundings(); }
+        else if (a.type === 'look') { lookTextured = !!a.textured; store(LOOK_KEY, lookTextured ? 'textured' : 'plain'); applyLook(); }
         else if (a.type === 'roof') { if (a.style) setRoofStyle(a.style); roofChoice = !!a.on; applyRoof(); }
         else if (a.type === 'view') { if (a.mode === 'top') topView(); else document.getElementById('btnReset').click(); }
         else if (a.type === 'reload') {
@@ -1011,6 +1364,30 @@
             new THREE.MeshStandardMaterial({ color: 0x2b2f37 }));
           hand.position.set(0.18, -0.3, -0.12);
           camera.add(ray, hand);
+        },
+        // The direction with the most open space in front (for screenshots).
+        freeYaw() {
+          const head = camera.getWorldPosition(new THREE.Vector3()), ray = new THREE.Raycaster();
+          let best = { yaw: 0, free: 0 };
+          for (let yaw = 0; yaw < 360; yaw += 15) {
+            const a = THREE.MathUtils.degToRad(yaw);
+            ray.set(head, new THREE.Vector3(-Math.sin(a), -0.05, -Math.cos(a)).normalize());
+            const hit = ray.intersectObject(model, true)[0];
+            const free = hit ? hit.distance : 99;
+            if (free > best.free) best = { yaw, free: +free.toFixed(2) };
+          }
+          return best;
+        },
+        stats() {
+          renderer.render(scene, camera);
+          let tris = 0;
+          scene.traverse((o) => {
+            if (!o.visible || !o.isMesh) return;
+            const n = o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
+            tris += n * (o.isInstancedMesh ? o.count : 1);
+          });
+          return { drawCalls: renderer.info.render.calls, triangles: Math.round(tris),
+                   textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries };
         },
         look(yaw, pitch = -8) {
           camera.rotation.set(THREE.MathUtils.degToRad(pitch), THREE.MathUtils.degToRad(yaw), 0, 'YXZ');
