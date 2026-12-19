@@ -43,6 +43,7 @@ class MeshOptions:
     slab_m: float = DEFAULT_SLAB_M
     include_floors: bool = True
     include_ceiling: bool = False  # optional; ceilings make interiors feel closed-in
+    include_cabinets: bool = True  # built-in wardrobes read from raster plans
     # Openings: cut door/window voids out of the wall slabs.
     include_openings: bool = True
     door_height_m: float = DEFAULT_DOOR_HEIGHT_M
@@ -413,6 +414,7 @@ def _roof_mesh(wall_geom, floor_geom, opts: MeshOptions) -> trimesh.Trimesh | No
     return mesh
 
 
+CABINET_RGBA = [0.93, 0.91, 0.86, 1.0]     # painted cabinet doors
 FLAT_ROOF_RGBA = [0.70, 0.69, 0.66, 1.0]   # concrete
 PITCHED_ROOF_RGBA = [0.55, 0.22, 0.16, 1.0]  # clay tiles
 
@@ -486,6 +488,18 @@ def _gable_mesh(wall_geom, floor_geom, opts: MeshOptions) -> trimesh.Trimesh | N
     mesh = trimesh.Trimesh(vertices=np.array(v), faces=np.array(faces), process=False)
     mesh.apply_transform(_TO_WORLD)
     return mesh
+
+
+def _cabinet_mesh(floorplan: NormalizedFloorplan, wall_height: float) -> trimesh.Trimesh | None:
+    """Built-in wardrobes as solid blocks, as tall as read (below the ceiling)."""
+    parts = []
+    for cabinet in floorplan.cabinets:
+        if len(cabinet.polygon) < 3:
+            continue
+        poly = Polygon([(p.x, p.y) for p in cabinet.polygon]).buffer(0)
+        height = min(cabinet.height_m, max(0.3, wall_height - 0.05))
+        parts += _extrude_to_world(poly, height)
+    return _combine(parts)
 
 
 def _paint(mesh: trimesh.Trimesh, rgba) -> trimesh.Trimesh:
@@ -572,6 +586,15 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
         scene.add_geometry(walls, node_name="walls", geom_name="walls")
     if floors is not None:
         scene.add_geometry(floors, node_name="floors", geom_name="floors")
+
+    if opts.include_cabinets and floorplan.cabinets:
+        cabinets = _cabinet_mesh(floorplan, opts.wall_height_m)
+        if cabinets is not None:
+            cabinets.apply_translation(shift)
+            _paint(cabinets, CABINET_RGBA)
+            scene.add_geometry(cabinets, node_name="cabinets", geom_name="cabinets")
+            warnings.append(f"{len(floorplan.cabinets)} built-in wardrobe(s) shown as "
+                            "full-height blocks (height assumed).")
 
     if opts.include_anchors:
         _add_anchors(scene, floorplan, shift)
@@ -766,6 +789,12 @@ def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = No
         if stairs is not None:
             stairs.apply_translation(lift)
             placed.append((i, f"L{i}_stairs", stairs, [0.70, 0.62, 0.52, 1.0]))
+
+        if opts.include_cabinets and fp.cabinets:
+            cabinets = _cabinet_mesh(fp, level_opts.wall_height_m)
+            if cabinets is not None:
+                cabinets.apply_translation(lift)
+                placed.append((i, f"L{i}_cabinets", cabinets, CABINET_RGBA))
 
         if i == top_index:
             if opts.include_roof:

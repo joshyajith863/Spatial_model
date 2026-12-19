@@ -190,6 +190,22 @@ How it fits together:
   anything but `localhost`, the same as WebXR (see *Running on your local network*). Allow the
   microphone once before entering VR: the permission prompt can hide behind the headset view.
 
+## Built-in wardrobes (raster plans)
+
+Plans draw a wardrobe as a strip about 0.6 m deep against a wall, split into a row of empty cabinet cells (often with a dashed hanging rail). `app/cv/cabinets.py` finds such strips. Each one:
+
+* is two or more clean rectangular cells, or one cell at least 1.2 m long with a rail;
+* is 0.35–0.9 m deep;
+* stands along a wall, inside the building.
+
+Some things are deliberately not taken:
+
+* kitchen counters, whose cells are broken up by sinks and stoves;
+* beds, which are a single deep box;
+* sauna benches and stair treads, which are too shallow.
+
+They appear as `cabinets` in the plan JSON, as pale blocks in the 2D plan, and as 2.1 m blocks in 3D (node `cabinets`, assumed height). Turn them off with `MeshOptions(include_cabinets=False)`. Remove a wrong one with the edit `{"op": "delete_cabinet", "cabinet": N}`.
+
 ## Completing walls from the drawing (raster plans)
 
 The model often finds only part of a wall. Three passes complete it from the image itself:

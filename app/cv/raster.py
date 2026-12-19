@@ -1082,7 +1082,7 @@ def parse_raster(
         f"{len(openings) - doors} windows. Openings are wall gaps: thin lines across "
         "the gap = window, empty gap = door."
     ))
-    return NormalizedFloorplan(
+    plan = NormalizedFloorplan(
         source_format="raster",
         units="m",
         bounds=(min(xs), min(ys), max(xs), max(ys)),
@@ -1094,6 +1094,15 @@ def parse_raster(
         pixels_per_meter=ppm,
         warnings=warnings,
     )
+    # Built-in wardrobes: rows of cabinet cells against a wall.
+    if not deskew:
+        from app.cv.cabinets import detect_cabinets
+        plan.cabinets = detect_cabinets(rgb, plan, ppm)
+        if plan.cabinets:
+            plan.warnings.append(
+                f"{len(plan.cabinets)} built-in wardrobe(s) found from their cabinet cells "
+                "(shown full height in 3D; assumed 2.1 m).")
+    return plan
 
 
 def _faint_ink(rgb: np.ndarray, shape: tuple[int, int]) -> np.ndarray:

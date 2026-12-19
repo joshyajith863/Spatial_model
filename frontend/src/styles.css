@@ -134,6 +134,7 @@ pre.answer { font-size: 12px; background: var(--bg); padding: 8px; border-radius
 .swatch--door { background: var(--door); }
 .swatch--window { background: var(--window); }
 .swatch--stair { background: repeating-linear-gradient(90deg, #8a6d3b 0 2px, transparent 2px 5px); border: 1px solid #8a6d3b; }
+.swatch--cabinet { background: #efe3cf; border: 1px solid #a88b5c; }
 .swatch--unsure { background: var(--unsure); }
 .swatch--route { background: var(--route); height: 10px; }
 
@@ -145,6 +146,7 @@ pre.answer { font-size: 12px; background: var(--bg); padding: 8px; border-radius
 .opening--door { stroke: var(--door); }
 .opening--window { stroke: var(--window); }
 .stair-outline { fill: rgba(138, 109, 59, 0.18); stroke: #7a5a26; stroke-width: 0.06; }
+.cabinet { fill: #efe3cf; stroke: #a88b5c; stroke-width: 0.04; }
 .stair-tread { stroke: #7a5a26; stroke-width: 0.045; }
 .opening--unsure { stroke-dasharray: 0.12 0.08; }
 .room-label { text-anchor: middle; fill: #2b3445; font-weight: 600; pointer-events: none; }

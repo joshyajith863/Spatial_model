@@ -555,6 +555,7 @@
         if (/(^|_)(floors|stairs)$/.test(name)) return 'wood';
         if (name === 'roof') return 'tiles';
         if (name === 'roof_flat') return 'concrete';
+        if (/(^|_)cabinets$/.test(name)) return 'cabinet';
       }
       return null;
     }
@@ -568,14 +569,15 @@
         if (!kind) return;
         if (!o.userData.plain) o.userData.plain = { material: o.material, geometry: o.geometry };
         if (!lookTextured) { o.material = o.userData.plain.material; o.geometry = o.userData.plain.geometry; return; }
-        const tex = textures()[kind];
+        const tex = textures()[kind === 'cabinet' ? 'plaster' : kind];
         if (!o.userData.textured) {
           const geo = planarUVs(o, tex.userData.metres);
           o.userData.textured = kind === 'wood' ? splitUndersides(geo) : geo;
         }
         o.geometry = o.userData.textured;
         const material = (k) => lookMaterials[k] = lookMaterials[k] || new THREE.MeshStandardMaterial({
-          map: textures()[k], roughness: k === 'tiles' ? 0.75 : 0.9, metalness: 0, side: THREE.DoubleSide,
+          map: textures()[k === 'cabinet' ? 'plaster' : k], roughness: k === 'tiles' ? 0.75 : 0.9, metalness: 0,
+          side: THREE.DoubleSide, color: k === 'cabinet' ? 0xe3cfae : 0xffffff,  // cream painted doors
         });
         o.material = kind === 'wood' ? [material('wood'), material('plaster')] : material(kind);
       });

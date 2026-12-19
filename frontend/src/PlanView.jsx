@@ -3,7 +3,7 @@ import { dfColor, LEGEND_GRADIENT } from "./daylight.js";
 
 // Top-down drawing of a NormalizedFloorplan (metres, y-up) as SVG.
 // Walls use their measured thickness, doors are green, windows blue, stairs
-// are drawn with their treads, and the rooms on the last query's route are
+// are drawn with their treads, wardrobes as pale blocks, and the rooms on the last query's route are
 // highlighted.
 
 const DEFAULT_WALL_M = 0.15;
@@ -103,6 +103,11 @@ export default function PlanView({ floorplan, highlight = [], heat = null }) {
               ))}
             </g>
           ))}
+          {(floorplan.cabinets || []).map((c, i) => (
+            <polygon key={`cab-${i}`} points={c.polygon.map((p) => `${p.x},${p.y}`).join(" ")} className="cabinet">
+              <title>{`wardrobe · ${c.width_m.toFixed(2)} × ${c.depth_m.toFixed(2)} m · ${c.units} unit(s) · ${c.height_m} m tall (assumed)`}</title>
+            </polygon>
+          ))}
           {floorplan.walls.map((w, i) => (
             <line
               key={i}
@@ -144,6 +149,9 @@ export default function PlanView({ floorplan, highlight = [], heat = null }) {
         <span><i className="swatch swatch--window" /> window</span>
         {(floorplan.stairs || []).length > 0 && (
           <span><i className="swatch swatch--stair" /> stair ({floorplan.stairs.length})</span>
+        )}
+        {(floorplan.cabinets || []).length > 0 && (
+          <span><i className="swatch swatch--cabinet" /> wardrobe ({floorplan.cabinets.length})</span>
         )}
         <span><i className="swatch swatch--unsure" /> unsure (low confidence)</span>
         {highlight.length > 0 && <span><i className="swatch swatch--route" /> route</span>}

@@ -73,6 +73,11 @@ class ConfirmStair(BaseModel):
     stair: int
 
 
+class DeleteCabinet(BaseModel):
+    op: Literal["delete_cabinet"] = "delete_cabinet"
+    cabinet: int
+
+
 class MarkExit(BaseModel):
     op: Literal["mark_exit"] = "mark_exit"
     room: str
@@ -81,7 +86,7 @@ class MarkExit(BaseModel):
 
 EditOp = Annotated[
     Union[SetLabel, DeleteRoom, MergeRooms, DeleteOpening, SetOpeningKind,
-          DeleteStair, ConfirmStair, MarkExit],
+          DeleteStair, ConfirmStair, DeleteCabinet, MarkExit],
     Field(discriminator="op"),
 ]
 _OPS = TypeAdapter(list[EditOp])
@@ -267,6 +272,7 @@ def apply_ops(fp: NormalizedFloorplan, ops: list, source: Source = "human",
     aliases: dict[str, str] = {}  # merged-away id -> surviving id
     drop_openings: set[int] = set()
     drop_stairs: set[int] = set()
+    drop_cabinets: set[int] = set()
 
     def room_id(ref: str) -> str:
         rid = resolve_room(work, aliases.get(ref, ref)) if ref not in aliases else aliases[ref]
@@ -279,7 +285,8 @@ def apply_ops(fp: NormalizedFloorplan, ops: list, source: Source = "human",
             result.notes.append(f"Left for a person to decide: {describe_op(op)}.")
             continue
         try:
-            _apply_one(work, op, source, result, room_id, aliases, drop_openings, drop_stairs)
+            _apply_one(work, op, source, result, room_id, aliases, drop_openings, drop_stairs,
+                       drop_cabinets)
         except EditError as exc:
             if strict:
                 raise
@@ -289,13 +296,16 @@ def apply_ops(fp: NormalizedFloorplan, ops: list, source: Source = "human",
         work.openings = [o for i, o in enumerate(work.openings) if i not in drop_openings]
     if drop_stairs:
         work.stairs = [s for i, s in enumerate(work.stairs) if i not in drop_stairs]
+    if drop_cabinets:
+        work.cabinets = [c for i, c in enumerate(work.cabinets) if i not in drop_cabinets]
 
     for name in NormalizedFloorplan.model_fields:
         setattr(fp, name, getattr(work, name))
     return result
 
 
-def _apply_one(fp, op, source, result, room_id, aliases, drop_openings, drop_stairs):
+def _apply_one(fp, op, source, result, room_id, aliases, drop_openings, drop_stairs,
+               drop_cabinets=None):
     rooms = {room.id: room for room in fp.rooms}
 
     if op.op == "set_label":
@@ -350,7 +360,7 @@ def _apply_one(fp, op, source, result, room_id, aliases, drop_openings, drop_sta
         for stair in fp.stairs:
             if stair.room_id == rid:
                 stair.room_id = None
-        for fixture in fp.fixtures:
+        for fixture in [*fp.fixtures, *fp.cabinets]:
             if fixture.room_id == rid:
                 fixture.room_id = None
         result.changed += 1
@@ -377,7 +387,7 @@ def _apply_one(fp, op, source, result, room_id, aliases, drop_openings, drop_sta
         for old in gone:
             aliases[old] = keep.id
         fp.exits = list(dict.fromkeys(keep.id if e in gone else e for e in fp.exits))
-        for item in [*fp.stairs, *fp.fixtures]:
+        for item in [*fp.stairs, *fp.fixtures, *fp.cabinets]:
             if item.room_id in gone:
                 item.room_id = keep.id
         result.changed += 1
@@ -418,6 +428,15 @@ def _apply_one(fp, op, source, result, room_id, aliases, drop_openings, drop_sta
             fp.stairs[index].verified = True
             fp.stairs[index].confidence = 1.0
             result.messages.append(f"confirmed stair {index}")
+        result.changed += 1
+
+    elif op.op == "delete_cabinet":
+        index = op.cabinet
+        if not 0 <= index < len(fp.cabinets):
+            raise EditError(f"there is no wardrobe {index} (the plan has "
+                            f"{len(fp.cabinets)}, numbered from 0)")
+        drop_cabinets.add(index)
+        result.messages.append(f"removed wardrobe {index}")
         result.changed += 1
 
     elif op.op == "mark_exit":
@@ -480,5 +499,6 @@ def describe_op(op) -> str:
         "set_opening_kind": lambda: f"make opening {op.opening} a {op.kind}",
         "delete_stair": lambda: f"remove stair {op.stair}",
         "confirm_stair": lambda: f"confirm stair {op.stair}",
+        "delete_cabinet": lambda: f"remove wardrobe {op.cabinet}",
         "mark_exit": lambda: f"{'mark' if op.exit else 'unmark'} {op.room} as an exit",
     }[op.op]()

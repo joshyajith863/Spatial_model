@@ -85,6 +85,20 @@ class Fixture(BaseModel):
     room_id: str | None = None
 
 
+class Cabinet(BaseModel):
+    """A built-in wardrobe (or other tall cabinet) read from the drawing
+    (raster plans): a row of cabinet units standing against a wall."""
+
+    polygon: list[Point]          # footprint rectangle
+    width_m: float
+    depth_m: float
+    height_m: float = 2.1
+    units: int = 1                # cells drawn in the row
+    room_id: str | None = None
+    confidence: float = 0.6
+    verified: bool = False
+
+
 class Assumption(BaseModel):
     """A judgement an automatic reviewer (LLM or rules) made about the plan.
 
@@ -120,6 +134,7 @@ class NormalizedFloorplan(BaseModel):
     openings: list[Opening] = []  # doors/windows
     stairs: list[Stair] = []      # raster plans: runs of evenly spaced treads
     fixtures: list[Fixture] = []  # raster plans: toilets, basins, bathtubs
+    cabinets: list[Cabinet] = []  # raster plans: built-in wardrobes
     assumptions: list[Assumption] = []  # latest review (LLM or rules)
     corrections: list[Correction] = []  # what people told us, in order
     # Raster only: the px/m the image was measured at. Lets the API rescale the

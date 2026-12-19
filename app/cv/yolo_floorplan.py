@@ -841,7 +841,7 @@ def parse_raster_yolo(
     if not xs:
         raise ValueError("Floor plan produced no geometry.")
 
-    return NormalizedFloorplan(
+    plan = NormalizedFloorplan(
         source_format="raster",
         units="m",
         bounds=(min(xs), min(ys), max(xs), max(ys)),
@@ -853,6 +853,15 @@ def parse_raster_yolo(
         pixels_per_meter=ppm,
         warnings=warnings,
     )
+    # Built-in wardrobes: rows of cabinet cells against a wall.
+    if True:
+        from app.cv.cabinets import detect_cabinets
+        plan.cabinets = detect_cabinets(rgb, plan, ppm)
+        if plan.cabinets:
+            plan.warnings.append(
+                f"{len(plan.cabinets)} built-in wardrobe(s) found from their cabinet cells "
+                "(shown full height in 3D; assumed 2.1 m).")
+    return plan
 
 
 INK_DARK = 110          # grey level below which a pixel is drawn wall (solid fill)
