@@ -89,3 +89,24 @@ def test_wall_stopping_short_is_extended_to_meet():
     assert fp.walls[1].start.y == pytest.approx(0.0)
     assert fp.walls[2].start.y == pytest.approx(1.0)
     assert fp.walls[3].start.y == pytest.approx(0.45)
+
+
+def test_row_of_openings_is_bridged_into_one_wall():
+    # Porch front: wall | door | 0.25 m | window | 0.1 m | door | corner wall.
+    from app.parsers.corners import bridge_openings
+    door1 = Opening(kind="door", start=Point(x=0, y=0), end=Point(x=1.0, y=0), width_m=1.0, wall_index=0)
+    win = Opening(kind="window", start=Point(x=1.25, y=0), end=Point(x=2.0, y=0), width_m=0.75)
+    door2 = Opening(kind="door", start=Point(x=2.1, y=0), end=Point(x=3.0, y=0), width_m=0.9)
+    plan = fp([W(-2, 0, 0, 0), W(3.4, 0, 3.4, 3)], [door1, win, door2])
+    added = bridge_openings(plan)
+    assert added == 3  # 1.0-1.25, 2.0-2.1 and 3.0 to the corner wall
+    assert win.wall_index is not None and door2.wall_index is not None
+    corner = [w for w in plan.walls[2:] if max(w.start.x, w.end.x) > 3.2]
+    assert corner and max(corner[0].start.x, corner[0].end.x) >= 3.4  # reaches the corner's centre
+
+
+def test_wide_gaps_are_not_bridged():
+    from app.parsers.corners import bridge_openings
+    door = Opening(kind="door", start=Point(x=0, y=0), end=Point(x=1.0, y=0), width_m=1.0, wall_index=0)
+    plan = fp([W(-2, 0, 0, 0), W(2.5, 0, 5, 0)], [door])
+    assert bridge_openings(plan) == 0  # 1.5 m: a doorway the model did not find

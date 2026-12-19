@@ -190,6 +190,19 @@ How it fits together:
   anything but `localhost`, the same as WebXR (see *Running on your local network*). Allow the
   microphone once before entering VR: the permission prompt can hide behind the headset view.
 
+## Completing walls from the drawing (raster plans)
+
+The model often finds only part of a wall. Three passes complete it from the image itself:
+
+* **Follow the drawn wall.** Each wall end is extended while the image keeps drawing solid wall there. Hatching over a wall, such as a fireplace, is crossed when the wall resumes in line. Blank paper (a doorway) and window glyphs stop it, and nothing grows past the rooms' bounding box, so terrace rails and site lines stay out.
+* **Fill short gaps beside openings.** A gap of up to 0.6 m between a door or window and the next thing in line is filled with wall. That keeps a porch front made of door, window and door in one wall instead of leaving it as a hole.
+* **Read what is still open.** Each longer open stretch of a wall line (0.6 to 6 m) is read pixel by pixel:
+  * solid ink becomes wall;
+  * in an outer wall, a mid-grey fill across the whole thickness becomes a window;
+  * blank paper stays open, as a doorway.
+
+Doors or windows the model put on solid wall are dropped. An unlabelled gap wider than 1.3 m is treated as an open passage rather than a door.
+
 ## Window and door ends
 
 An opening is cut only inside its wall:

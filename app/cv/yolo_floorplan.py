@@ -738,7 +738,12 @@ def parse_raster_yolo(
     # --- openings ---------------------------------------------------------
     openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments)
     missed = _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm, wall_mask)
+    missed = [o for o in missed if o.kind != "door" or o.width_m <= MISSED_DOOR_MAX_M]
     openings += missed
+    # A door or window lying on solid drawn wall is not one (model noise).
+    kept = [o for o in openings if not _on_solid_ink(o, rgb, ppm, h)]
+    on_ink = len(openings) - len(kept)
+    openings = kept
 
     # Attach each opening to the nearest wall (Phase 4 cuts there in 3D).
     unmatched = 0
@@ -758,6 +763,13 @@ def parse_raster_yolo(
     _probe = _FP(source_format="raster", bounds=(0, 0, 0, 0), walls=walls, rooms=rooms,
                  openings=openings)
     _walls_out, _walls_cut, _openings_out = drop_outside_structure(_probe)
+    # The model often stops a wall short where the drawing carries on (at a
+    # fireplace, at a corner, beside a window): follow the drawn wall to its
+    # real end. After the outside pass: a solid drawn wall is real even where
+    # the model's floor mask missed the room behind it.
+    extended = _extend_plan_walls(_probe, rgb, ppm, h)
+    # Then whatever is still open along a wall line is read from the drawing.
+    line_walls, line_windows = fill_line_gaps(_probe, rgb, ppm, h)
     # Clean corners (log-corner overhangs, overshoot) and doors across walls.
     from app.parsers.corners import tidy as _tidy_corners
     warnings.extend(_tidy_corners(_probe))
@@ -785,6 +797,14 @@ def parse_raster_yolo(
         warnings.append("No doors detected — adjacency falls back to room proximity.")
     if unmatched:
         warnings.append(f"{unmatched} opening(s) were not close to any wall (wall_index=None).")
+    if on_ink:
+        warnings.append(f"Dropped {on_ink} door(s)/window(s) found on solid wall in the drawing.")
+    if line_walls:
+        warnings.append(f"Read {line_walls} open stretch(es) of wall line from the drawing "
+                        f"({line_windows} as window(s)); blank stretches were left as doorways.")
+    if extended:
+        warnings.append(f"Extended {extended} wall end(s) the model cut short, "
+                        "following the wall drawn in the image.")
     if missed:
         warnings.append(
             f"{len(missed)} wall gap(s) the model did not label were added from the image "
@@ -833,6 +853,310 @@ def parse_raster_yolo(
         pixels_per_meter=ppm,
         warnings=warnings,
     )
+
+
+INK_DARK = 110          # grey level below which a pixel is drawn wall (solid fill)
+INK_SOLID_FRAC = 0.8    # share of a cross-section that must be dark to count as wall
+INK_SKIP_PX = 3         # light pixels tolerated in a row (anti-aliasing, joints)
+INK_JUMP_T = 7.0        # hatching over a wall crossed, up to this many wall thicknesses
+INK_HATCH_FRAC = 0.2    # ...if that much of it is drawn (blank paper = a doorway: stop)
+
+
+def extend_walls_along_ink(wall_segs, rgb, max_frac: float = 0.5):
+    """Lengthen each wall end while the image keeps drawing a solid wall there.
+
+    From each end, step outward one pixel at a time along the wall; a step
+    counts when at least INK_SOLID_FRAC of a cross-section (the inner 60 % of
+    the wall's thickness) is dark. Up to INK_SKIP_PX light steps in a row are
+    tolerated; the end is moved to the last solid step. Hatching drawn over
+    the wall (a fireplace against it) is crossed when solid wall resumes in
+    line within INK_JUMP_T thicknesses. Windows (light fill, thin lines) and
+    doorways (blank paper) stop it. At most
+    max_frac of the image's longer side is added per end. Returns the new
+    segments and how many ends moved (by 2 px or more).
+    """
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb
+    dark = gray < INK_DARK
+    h, w = dark.shape
+    limit = int(max_frac * max(h, w))
+    out, moved = [], 0
+    for a, b, th in wall_segs:
+        a = (float(a[0]), float(a[1]))
+        b = (float(b[0]), float(b[1]))
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        if length < 1e-6:
+            out.append((a, b, th))
+            continue
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        nx, ny = -uy, ux
+        half = max(1.0, 0.3 * float(th))
+        # The centre line can sit a few pixels off the drawn wall: try the
+        # cross-section shifted by up to half a thickness, keep the best.
+        shift = int(round(0.5 * float(th)))
+        offsets = (np.linspace(-half, half, 5)[None, :]
+                   + np.arange(-shift, shift + 1, dtype=float)[:, None])
+        jump = int(INK_JUMP_T * th)     # hatching crossed, at most
+        resume = max(4, int(0.5 * th))  # solid wall needed after it
+        ends = []
+        for (px, py), sx, sy in ((a, -ux, -uy), (b, ux, uy)):
+            last, misses, skipped = 0, 0, []
+            for step in range(1, limit):
+                cx, cy = px + sx * step, py + sy * step
+                xs = np.round(cx + nx * offsets).astype(int)
+                ys = np.round(cy + ny * offsets).astype(int)
+                if xs.min() < 0 or ys.min() < 0 or xs.max() >= w or ys.max() >= h:
+                    break
+                frac = dark[ys, xs].mean(axis=1).max()
+                if frac >= INK_SOLID_FRAC:
+                    if misses > INK_SKIP_PX:
+                        # Resumed after a drawn (not blank) stretch: hatching
+                        # over the wall, e.g. a fireplace. Needs a solid run.
+                        run = 0
+                        for k in range(step, min(step + resume, limit)):
+                            qx = np.round(px + sx * k + nx * offsets).astype(int)
+                            qy = np.round(py + sy * k + ny * offsets).astype(int)
+                            if qx.min() < 0 or qy.min() < 0 or qx.max() >= w or qy.max() >= h:
+                                break
+                            if dark[qy, qx].mean(axis=1).max() < INK_SOLID_FRAC:
+                                break
+                            run += 1
+                        if np.mean(skipped) < INK_HATCH_FRAC:
+                            break   # blank paper before it: a doorway
+                        if run < resume:
+                            # A hatch line, not the wall resuming: keep going.
+                            misses += 1
+                            skipped.append(frac)
+                            if misses > jump:
+                                break
+                            continue
+                    last, misses, skipped = step, 0, []
+                else:
+                    misses += 1
+                    skipped.append(frac)
+                    if misses > jump:
+                        break
+            if last >= 2:
+                moved += 1
+            ends.append((px + sx * last, py + sy * last))
+        out.append((ends[0], ends[1], th))
+    return out, moved
+
+
+MISSED_DOOR_MAX_M = 1.3   # wider unlabelled gaps are open passages, not doors
+ON_INK_FRAC = 0.7         # share of an opening's length on solid ink that makes it wall
+
+
+def _on_solid_ink(opening, rgb, ppm: float, h: int) -> bool:
+    """Most of the opening's length lies on solid dark wall in the image."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb
+    dark = gray < INK_DARK
+    H, W = dark.shape
+    ax, ay = opening.start.x * ppm, h - opening.start.y * ppm
+    bx, by = opening.end.x * ppm, h - opening.end.y * ppm
+    n = int(math.hypot(bx - ax, by - ay))
+    if n < 4:
+        return False
+    ux, uy = (bx - ax) / n, (by - ay) / n
+    th = 0.2 * ppm
+    half, shift = max(1.0, 0.3 * th), int(round(0.5 * th))
+    offs = np.linspace(-half, half, 5)[None, :] + np.arange(-shift, shift + 1, dtype=float)[:, None]
+    solid = 0
+    for k in range(1, n):
+        cx, cy = ax + ux * k, ay + uy * k
+        xs = np.clip(np.round(cx - uy * offs).astype(int), 0, W - 1)
+        ys = np.clip(np.round(cy + ux * offs).astype(int), 0, H - 1)
+        if dark[ys, xs].mean(axis=1).max() >= INK_SOLID_FRAC:
+            solid += 1
+    return solid >= ON_INK_FRAC * (n - 1)
+
+
+def _extend_plan_walls(fp, rgb, ppm: float, h: int) -> int:
+    """extend_walls_along_ink on plan walls (metres, y up), in place.
+
+    A wall end is not grown past the building: the bounding box of the rooms,
+    plus a wall's thickness (terrace rails and site lines are drawn solid too).
+    """
+    from shapely.geometry import LineString as _Line, Point as _Pt, Polygon as _Poly
+    from shapely.ops import unary_union as _union
+    shapes = [_Poly([(p.x, p.y) for p in r.polygon]).buffer(0) for r in fp.rooms
+              if len(r.polygon) >= 3]
+    hull = _union(shapes).envelope if shapes else None
+    before = [((w.start.x, w.start.y), (w.end.x, w.end.y)) for w in fp.walls]
+    segs = [((w.start.x * ppm, h - w.start.y * ppm), (w.end.x * ppm, h - w.end.y * ppm),
+             (w.thickness_m or raster.DEFAULT_ASSUMED_WALL_M) * ppm) for w in fp.walls]
+    grown, moved = extend_walls_along_ink(segs, rgb)
+    for wall, (a, b, _th), (a0, b0) in zip(fp.walls, grown, before):
+        a = (a[0] / ppm, (h - a[1]) / ppm)
+        b = (b[0] / ppm, (h - b[1]) / ppm)
+        if hull is not None:
+            limit = hull.buffer((wall.thickness_m or raster.DEFAULT_ASSUMED_WALL_M) + 0.1)
+            # Walk each grown end back toward its old end until inside.
+            for name, new, old in (("a", a, a0), ("b", b, b0)):
+                if new == old or limit.contains(_Pt(new)):
+                    continue
+                inside = _Line([old, new]).intersection(limit)
+                part = max(getattr(inside, "geoms", [inside]), key=lambda g: g.length, default=None)
+                if part is None or part.is_empty:
+                    new = old
+                else:
+                    ends = list(part.coords)
+                    new = max(ends, key=lambda q: (q[0] - old[0]) ** 2 + (q[1] - old[1]) ** 2)
+                if name == "a":
+                    a = new
+                else:
+                    b = new
+        wall.start = Point(x=round(a[0], 4), y=round(a[1], 4))
+        wall.end = Point(x=round(b[0], 4), y=round(b[1], 4))
+    return moved
+
+
+LINE_GAP_MIN_M = 0.6     # shorter gaps are bridge_openings' job
+LINE_GAP_MAX_M = 6.0     # longer stretches with nothing found are left alone
+GLASS_GREY = (120, 215)  # window fill: mid grey (room fill is lighter, wall ink darker)
+PAPER = 245              # brighter than this beside a wall = outside the building
+MIN_WINDOW_RUN_M = 0.4
+MIN_WALL_RUN_M = 0.05
+
+
+def _line_gaps(fp, lo: float, hi: float):
+    """(point, direction, distance, thickness) for each wall or opening end
+    whose next thing in line (an opening, a wall running on, a crossing wall's
+    face) is between lo and hi metres away. Each gap is reported once."""
+    items = []   # (a, b, thickness, is_wall)
+    for wall in fp.walls:
+        items.append(((wall.start.x, wall.start.y), (wall.end.x, wall.end.y),
+                      wall.thickness_m or raster.DEFAULT_ASSUMED_WALL_M, True))
+    for o in fp.openings:
+        t = None
+        if o.wall_index is not None and o.wall_index < len(fp.walls):
+            t = fp.walls[o.wall_index].thickness_m
+        items.append(((o.start.x, o.start.y), (o.end.x, o.end.y),
+                      t or raster.DEFAULT_ASSUMED_WALL_M, False))
+    found, seen = [], set()
+    for i, (a, b, t, _is_wall) in enumerate(items):
+        length = math.dist(a, b)
+        if length < 0.2:
+            continue
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        for end, sign in ((a, -1.0), (b, 1.0)):
+            d = (u[0] * sign, u[1] * sign)
+            best = None
+            for k, (c, e, tk, k_wall) in enumerate(items):
+                if k == i:
+                    continue
+                lk = math.dist(c, e)
+                if lk < 1e-6:
+                    continue
+                w = ((e[0] - c[0]) / lk, (e[1] - c[1]) / lk)
+                cos = abs(w[0] * d[0] + w[1] * d[1])
+                if cos > 0.98:
+                    off = abs((c[0] - end[0]) * d[1] - (c[1] - end[1]) * d[0])
+                    if off > max(tk / 2, 0.15):
+                        continue
+                    near, far = sorted(((p[0] - end[0]) * d[0] + (p[1] - end[1]) * d[1]) for p in (c, e))
+                    if far < 0.02:
+                        continue
+                    dist = max(near, 0.0)
+                elif cos < 0.5 and k_wall:
+                    den = d[0] * (e[1] - c[1]) - d[1] * (e[0] - c[0])
+                    if abs(den) < 1e-9:
+                        continue
+                    along = ((c[0] - end[0]) * (e[1] - c[1]) - (c[1] - end[1]) * (e[0] - c[0])) / den
+                    pos = ((c[0] - end[0]) * d[1] - (c[1] - end[1]) * d[0]) / den
+                    reach = (tk / 2 + 0.05) / lk
+                    if along <= 0 or not (-reach <= pos <= 1 + reach):
+                        continue
+                    dist = along - tk / 2
+                else:
+                    continue
+                if best is None or dist < best:
+                    best = dist
+            if best is None or not (lo < best <= hi):
+                continue
+            far_end = (end[0] + d[0] * best, end[1] + d[1] * best)
+            key = tuple(sorted([(round(end[0], 1), round(end[1], 1)),
+                                (round(far_end[0], 1), round(far_end[1], 1))]))
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append((end, d, best, t))
+    return found
+
+
+def fill_line_gaps(fp, rgb, ppm: float, h: int) -> tuple[int, int]:
+    """Read open stretches of a wall line from the drawing, in place.
+
+    A stretch between a wall or opening end and the next thing in line
+    (LINE_GAP_MIN_M..LINE_GAP_MAX_M long) is followed pixel by pixel: solid
+    dark ink is wall; in an outer wall (blank paper along one side), a
+    mid-grey fill across the whole thickness (how CubiCasa and many CAD
+    exports draw glass) is a window; anything else is a doorway or an open
+    plan and stays open. Wall runs become wall pieces, window runs (at least
+    MIN_WINDOW_RUN_M) become windows set in a wall. Returns (walls, windows)
+    added.
+    """
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) if rgb.ndim == 3 else rgb
+    dark = gray < INK_DARK
+    glass = (gray >= GLASS_GREY[0]) & (gray < GLASS_GREY[1])
+    H, W = gray.shape
+    walls_added = windows_added = 0
+    for end, d, dist, t in _line_gaps(fp, LINE_GAP_MIN_M, LINE_GAP_MAX_M):
+        th = t * ppm
+        # Pixel frame: y down.
+        px, py = end[0] * ppm, h - end[1] * ppm
+        dx, dy = d[0], -d[1]
+        nx, ny = -dy, dx
+        half = max(1.0, 0.3 * th)
+        shift = int(round(0.5 * th))
+        offs = np.linspace(-half, half, 5)[None, :] + np.arange(-shift, shift + 1, dtype=float)[:, None]
+        steps = int(dist * ppm)
+        # Windows only in the outer wall: blank paper along one side of it.
+        side = th + 0.15 * ppm
+        probe = np.linspace(0, steps, 9)
+        outside = False
+        for sgn in (1.0, -1.0):
+            xs = np.clip(np.round(px + dx * probe + sgn * nx * side).astype(int), 0, W - 1)
+            ys = np.clip(np.round(py + dy * probe + sgn * ny * side).astype(int), 0, H - 1)
+            if (gray[ys, xs] > PAPER).mean() >= 0.7:
+                outside = True
+        labels = []
+        for k in range(steps + 1):
+            cx, cy = px + dx * k, py + dy * k
+            xs = np.clip(np.round(cx + nx * offs).astype(int), 0, W - 1)
+            ys = np.clip(np.round(cy + ny * offs).astype(int), 0, H - 1)
+            if dark[ys, xs].mean(axis=1).max() >= INK_SOLID_FRAC:
+                labels.append("wall")
+            elif outside and glass[ys, xs].mean(axis=1).max() >= INK_SOLID_FRAC:
+                labels.append("window")
+            else:
+                labels.append("open")
+        # Runs, in metres along the gap.
+        runs, k = [], 0
+        while k < len(labels):
+            j = k
+            while j < len(labels) and labels[j] == labels[k]:
+                j += 1
+            runs.append([labels[k], k / ppm, j / ppm])
+            k = j
+        # Window runs too short to be glass are wall (frames, joints).
+        for run in runs:
+            if run[0] == "window" and run[2] - run[1] < MIN_WINDOW_RUN_M:
+                run[0] = "wall"
+        point = lambda s: Point(x=round(end[0] + d[0] * s, 4), y=round(end[1] + d[1] * s, 4))
+        for kind, s0, s1 in runs:
+            if kind == "open" or s1 - s0 < MIN_WALL_RUN_M:
+                continue
+            fp.walls.append(Wall(start=point(s0), end=point(min(s1 + 0.02, dist + 0.02)),
+                                 thickness_m=round(t, 3)))
+            walls_added += 1
+            if kind == "window":
+                fp.openings.append(Opening(
+                    kind="window", start=point(s0), end=point(s1),
+                    width_m=round(s1 - s0, 3), confidence=0.4,
+                    wall_index=len(fp.walls) - 1,
+                ))
+                windows_added += 1
+    return walls_added, windows_added
 
 
 def _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm,

@@ -12,6 +12,12 @@ Two artefacts that read as errors in 2D and 3D:
   free end that stops at most GAP_MAX_M short of a crossing wall is extended
   to meet it. Wider gaps are left alone (they are usually doorways whose door
   was not found), and so is any gap with a door or window in it.
+* Openings in a row. A porch front is often door, window, door with only a
+  sliver of wall between them, and no wall the model found at either end.
+  A gap of at most BRIDGE_MAX_M between an opening's end and the next thing
+  in line (another opening, a wall running on, or a crossing wall) is filled
+  with a wall piece, so the whole row hangs in a wall in 3D instead of being
+  dropped as a hole.
 * Windows on top of windows. The model can find a long window and shorter
   ones inside it; they are merged into one.
 * Openings across a wall. A door read from its swing arc can come out
@@ -26,13 +32,14 @@ from __future__ import annotations
 
 import math
 
-from app.models import NormalizedFloorplan, Point
+from app.models import NormalizedFloorplan, Point, Wall
 
 OVERHANG_MAX_M = 0.7      # longest corner overhang trimmed
 FREE_END_TOL_M = 0.08     # another wall closer than this to an end = joined there
 JAMB_TOL_M = 0.25         # an opening end this close to a wall end = a jamb
 GAP_MAX_M = 0.6           # longest gap closed: narrower than any doorway
 DEFAULT_T = 0.2
+BRIDGE_MAX_M = 0.6        # longest gap filled between an opening and what is next in line
 
 
 def _seg_intersection(p, r, q, s):
@@ -366,6 +373,87 @@ def merge_overlapping_windows(fp: NormalizedFloorplan) -> int:
     return merged
 
 
+def bridge_openings(fp: NormalizedFloorplan, max_m: float = BRIDGE_MAX_M) -> int:
+    """Fill short gaps at the ends of doors and windows with wall pieces.
+
+    For each end of an opening, look along the opening's line for the next
+    thing: another opening in line, a wall running on in line, or the face of
+    a crossing wall. If it is more than 2 cm and at most max_m away, a wall
+    piece is added across the gap (to the crossing wall's centre line, so the
+    corner is filled). An opening with no wall gets the new piece as its wall.
+    Walls are only appended, so existing indexes stay valid. Returns the
+    number of pieces added.
+    """
+    added = 0
+    for opening in fp.openings:
+        a = (opening.start.x, opening.start.y)
+        b = (opening.end.x, opening.end.y)
+        length = math.dist(a, b)
+        if length < 0.2:
+            continue
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        host = (fp.walls[opening.wall_index]
+                if opening.wall_index is not None and opening.wall_index < len(fp.walls) else None)
+        for end, sign in ((a, -1.0), (b, 1.0)):
+            d = (u[0] * sign, u[1] * sign)
+            best = None   # (distance to the thing, distance to stop the new wall at, thickness)
+
+            def consider(dist, stop, thick):
+                nonlocal best
+                if best is None or dist < best[0]:
+                    best = (dist, stop, thick)
+
+            for other in fp.openings:
+                if other is opening:
+                    continue
+                for q in ((other.start.x, other.start.y), (other.end.x, other.end.y)):
+                    along = (q[0] - end[0]) * d[0] + (q[1] - end[1]) * d[1]
+                    off = abs((q[0] - end[0]) * d[1] - (q[1] - end[1]) * d[0])
+                    if along > -0.05 and off <= 0.15:
+                        consider(max(along, 0.0), max(along, 0.0), None)
+            for wall in fp.walls:
+                c = (wall.start.x, wall.start.y)
+                e = (wall.end.x, wall.end.y)
+                lw = math.dist(c, e)
+                if lw < 1e-6:
+                    continue
+                t = wall.thickness_m or DEFAULT_T
+                w = ((e[0] - c[0]) / lw, (e[1] - c[1]) / lw)
+                cos = abs(w[0] * d[0] + w[1] * d[1])
+                if cos > 0.98:   # in line: distance to its nearest point ahead
+                    off = abs((c[0] - end[0]) * d[1] - (c[1] - end[1]) * d[0])
+                    if off > max(t / 2, 0.15):
+                        continue
+                    lo, hi = sorted(((p[0] - end[0]) * d[0] + (p[1] - end[1]) * d[1]) for p in (c, e))
+                    if hi < -0.05:
+                        continue  # behind this end
+                    dist = max(lo, 0.0)
+                    consider(dist, dist, t)
+                elif cos < 0.5:  # crossing: its face along this line
+                    hit = _seg_intersection(end, d, c, (e[0] - c[0], e[1] - c[1]))
+                    if hit is None:
+                        continue
+                    along, pos = hit
+                    reach = (t / 2 + 0.05) / lw
+                    if along <= -0.05 or not (-reach <= pos <= 1 + reach):
+                        continue
+                    consider(max(along - t / 2, 0.0), max(along, 0.0), t)
+            if best is None or not (0.02 < best[0] <= max_m):
+                continue
+            stop = best[1] + 0.02
+            thick = (host.thickness_m if host is not None and host.thickness_m else None) \
+                or best[2] or DEFAULT_T
+            new_end = (end[0] + d[0] * stop, end[1] + d[1] * stop)
+            fp.walls.append(Wall(start=Point(x=round(end[0], 4), y=round(end[1], 4)),
+                                 end=Point(x=round(new_end[0], 4), y=round(new_end[1], 4)),
+                                 thickness_m=thick))
+            if opening.wall_index is None:
+                opening.wall_index = len(fp.walls) - 1
+                host = fp.walls[-1]
+            added += 1
+    return added
+
+
 def tidy(fp: NormalizedFloorplan) -> list[str]:
     """Run both passes; returns warnings describing what changed."""
     notes = []
@@ -379,6 +467,10 @@ def tidy(fp: NormalizedFloorplan) -> list[str]:
     if joined:
         notes.append(f"Closed {joined} small gap(s) where a wall stopped short of the wall "
                      f"it meets (under {GAP_MAX_M:g} m; wider gaps are left as doorways).")
+    bridged = bridge_openings(fp)
+    if bridged:
+        notes.append(f"Filled {bridged} short gap(s) beside doors/windows with wall "
+                     f"(under {BRIDGE_MAX_M:g} m), so rows of openings sit in a wall.")
     trimmed = trim_overhangs(fp)
     if trimmed:
         notes.append(f"Trimmed {trimmed} wall end(s) running past a corner "
