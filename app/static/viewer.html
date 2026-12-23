@@ -73,6 +73,7 @@
     <div class="row">
       <button id="btnLook" title="Plastered walls, wooden floors, tiled or concrete roof (made up, for the look)">Walls: plain</button>
       <button id="btnOutdoors" title="Sky, grass, trees and palms around the house. Automatic: on in VR.">Outdoors: off (auto)</button>
+      <button id="btnQuality" title="High: soft shadows, reflections, ambient occlusion and glass, for a PC with a graphics card. Automatic: high when one is found.">Quality: standard (auto)</button>
     </div>
     <div class="row">
       <button id="btnEnv" hidden title="Daylight on the floors and airflow arrows">Light &amp; air: on</button>
@@ -104,6 +105,10 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
     const app = document.getElementById('app');
     const elMeta = document.getElementById('meta');
@@ -207,7 +212,9 @@
           setupFloors();
           applyLook();
           flora.clear();      // trees placed around this building
+          setupDoors();
           applySurroundings();
+          applyQuality();
           if (envReport) drawEnvironment(envReport);
           onModelReady();
           const info = describe(model);
@@ -369,8 +376,15 @@
       else { reticle.visible = false; }
     }
 
-    function onTeleport() {
-      const hit = aimHit(renderer.xr.getController(0));
+    function onTeleport(event) {
+      const controller = event?.target || renderer.xr.getController(0);
+      // Pointing at a door within reach: swing it instead of teleporting.
+      tempMatrix.identity().extractRotation(controller.matrixWorld);
+      raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+      raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+      const door = doorHit(raycaster);
+      if (door && door.distance < 4) { toggleDoor(door.door, camera.getWorldPosition(new THREE.Vector3())); return; }
+      const hit = aimHit(controller);
       if (!hit) return;
       // Keep the headset's local offset so the world slides under the user,
       // rather than snapping their head to the floor point.
@@ -503,6 +517,34 @@
           g.save(); g.translate(r() * n, r() * n); g.fillStyle = grd; g.fillRect(-60, -60, 120, 120); g.restore();
         }
       }, 4.0);
+      // A panelled oak door leaf, painted once over each face (UVs 0..1).
+      TEXTURES.door = canvasTexture(512, (g, n) => {
+        const r = rng(23);
+        g.fillStyle = '#b7895a'; g.fillRect(0, 0, n, n);
+        for (let i = 0; i < 900; i++) {      // grain, running up the leaf
+          const x = r() * n, l = 30 + r() * 25;
+          g.strokeStyle = `hsla(28,${40 + r() * 20}%,${l}%,${0.08 + r() * 0.12})`;
+          g.lineWidth = 0.5 + r() * 1.5;
+          g.beginPath(); g.moveTo(x, 0);
+          g.bezierCurveTo(x + (r() - .5) * 8, n * 0.33, x + (r() - .5) * 8, n * 0.66, x + (r() - .5) * 6, n);
+          g.stroke();
+        }
+        // Two raised panels: lit top-left edges, shaded bottom-right ones.
+        const panel = (x0, y0, x1, y1) => {
+          const b = 7;
+          g.fillStyle = 'rgba(255,235,200,0.22)';
+          g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y0); g.lineTo(x1 - b, y0 + b); g.lineTo(x0 + b, y0 + b);
+          g.lineTo(x0 + b, y1 - b); g.lineTo(x0, y1); g.closePath(); g.fill();
+          g.fillStyle = 'rgba(40,20,5,0.35)';
+          g.beginPath(); g.moveTo(x1, y1); g.lineTo(x0, y1); g.lineTo(x0 + b, y1 - b); g.lineTo(x1 - b, y1 - b);
+          g.lineTo(x1 - b, y0 + b); g.lineTo(x1, y0); g.closePath(); g.fill();
+          g.strokeStyle = 'rgba(40,20,5,0.45)'; g.lineWidth = 1.5; g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+        };
+        panel(n * 0.16, n * 0.06, n * 0.84, n * 0.44);
+        panel(n * 0.16, n * 0.53, n * 0.84, n * 0.94);
+      }, 1.0);
+      TEXTURES.door.wrapS = TEXTURES.door.wrapT = THREE.ClampToEdgeWrapping;
+      TEXTURES.door.flipY = false;
       return TEXTURES;
     }
 
@@ -511,6 +553,20 @@
     const _n = new THREE.Vector3(), _t = new THREE.Vector3(), _b = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
     const _p = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     const _e1 = new THREE.Vector3(), _e2 = new THREE.Vector3();
+    // A door leaf: the panel picture once over each face, from the leaf's own
+    // frame (x along the door, y up).
+    function leafUVs(geometry) {
+      const geo = (geometry.index ? geometry.toNonIndexed() : geometry).clone();
+      geo.computeBoundingBox();
+      const { min, max } = geo.boundingBox, pos = geo.attributes.position;
+      const uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) {
+        uv[2 * i] = (pos.getX(i) - min.x) / Math.max(1e-6, max.x - min.x);
+        uv[2 * i + 1] = 1 - (pos.getY(i) - min.y) / Math.max(1e-6, max.y - min.y);
+      }
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      return geo;
+    }
     function planarUVs(mesh, metres) {
       let geo = mesh.geometry;
       if (geo.index) geo = geo.toNonIndexed();
@@ -556,6 +612,7 @@
         if (name === 'roof') return 'tiles';
         if (name === 'roof_flat') return 'concrete';
         if (/(^|_)cabinets$/.test(name)) return 'cabinet';
+        if (/(^|_)door_\d+$/.test(name) && o === obj) return 'door';
       }
       return null;
     }
@@ -563,6 +620,11 @@
     function applyLook() {
       btnLook.textContent = `Walls: ${lookTextured ? 'textured' : 'plain'}`;
       if (!model) return;
+      const material = (k) => lookMaterials[k] = lookMaterials[k] || new THREE.MeshStandardMaterial({
+        map: textures()[k === 'cabinet' ? 'plaster' : k],
+        roughness: k === 'tiles' ? 0.75 : k === 'door' ? 0.6 : 0.9, metalness: 0,
+        side: THREE.DoubleSide, color: k === 'cabinet' ? 0xe3cfae : 0xffffff,  // cream painted cabinets
+      });
       model.traverse((o) => {
         if (!o.isMesh) return;
         const kind = lookKind(o);
@@ -570,15 +632,17 @@
         if (!o.userData.plain) o.userData.plain = { material: o.material, geometry: o.geometry };
         if (!lookTextured) { o.material = o.userData.plain.material; o.geometry = o.userData.plain.geometry; return; }
         const tex = textures()[kind === 'cabinet' ? 'plaster' : kind];
+        if (kind === 'door') {
+          if (!o.userData.textured) o.userData.textured = leafUVs(o.geometry);
+          o.geometry = o.userData.textured;
+          o.material = material('door');
+          return;
+        }
         if (!o.userData.textured) {
           const geo = planarUVs(o, tex.userData.metres);
           o.userData.textured = kind === 'wood' ? splitUndersides(geo) : geo;
         }
         o.geometry = o.userData.textured;
-        const material = (k) => lookMaterials[k] = lookMaterials[k] || new THREE.MeshStandardMaterial({
-          map: textures()[k === 'cabinet' ? 'plaster' : k], roughness: k === 'tiles' ? 0.75 : 0.9, metalness: 0,
-          side: THREE.DoubleSide, color: k === 'cabinet' ? 0xe3cfae : 0xffffff,  // cream painted doors
-        });
         o.material = kind === 'wood' ? [material('wood'), material('plaster')] : material(kind);
       });
     }
@@ -738,14 +802,241 @@
       lookTextured = !lookTextured;
       store(LOOK_KEY, lookTextured ? 'textured' : 'plain');
       applyLook();
+      applyQuality();
     };
     btnOutdoors.onclick = () => {
       outdoorsChoice = !outdoorsOn();
       store(OUT_KEY, outdoorsChoice ? 'on' : 'off');
       applySurroundings();
+      applyQuality();
     };
     renderer.xr.addEventListener('sessionstart', applySurroundings);
     renderer.xr.addEventListener('sessionend', applySurroundings);
+
+    // ---- Quality: a PC with a graphics card gets soft sun shadows, image-based
+    // lighting (reflections), filmic tone mapping, ambient occlusion (soft
+    // darkening where walls meet) and real glass. Phones, standalone headsets
+    // and software rendering keep the light "standard" path. Automatic from
+    // the GPU's name; the button (or ?quality=high|standard) overrides it. ----
+    const btnQuality = document.getElementById('btnQuality');
+    const QUALITY_KEY = 'spatialCopilot.quality';
+    const GPU = (() => {
+      const gl = renderer.getContext();
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    })();
+    function strongGPU() {
+      if (/OculusBrowser|Quest|Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) return false;
+      if (/SwiftShader|llvmpipe|softpipe|Software|Basic Render|Mali|Adreno|PowerVR/i.test(GPU)) return false;
+      return /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon|AMD|Apple M\d|Apple GPU|Intel.*Arc/i.test(GPU);
+    }
+    let qualityChoice = (() => {
+      const asked = new URLSearchParams(location.search).get('quality');
+      if (asked === 'high' || asked === 'standard') return asked;
+      try { const v = localStorage.getItem(QUALITY_KEY); return v === 'high' || v === 'standard' ? v : null; }
+      catch (e) { return null; }
+    })();
+    const highQuality = () => (qualityChoice ? qualityChoice === 'high' : strongGPU());
+
+    let envMap = null, composer = null, aoPass = null;
+    // Reflections and soft fill light from a sky dome: blue overhead, pale at
+    // the horizon, grass-coloured below, with a warm glow toward the sun.
+    function environmentMap() {
+      if (!envMap) {
+        const sky = new THREE.Scene();
+        const geo = new THREE.SphereGeometry(50, 48, 24), pos = geo.attributes.position, col = [];
+        const toSun = new THREE.Vector3(0.55, 0.85, 0.35).normalize(), v = new THREE.Vector3(), c = new THREE.Color();
+        const zenith = new THREE.Color(0x5b8dd0), horizon = new THREE.Color(0xeee9df), ground = new THREE.Color(0x8a7a5e);  // warm bounce from below
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).normalize();
+          if (v.y >= 0) c.copy(horizon).lerp(zenith, Math.pow(v.y, 0.6));
+          else c.copy(horizon).lerp(ground, Math.min(1, -v.y * 6));
+          const glow = Math.pow(Math.max(0, v.dot(toSun)), 24);
+          c.lerp(new THREE.Color(1.0, 0.95, 0.85), glow * 0.8);
+          col.push(c.r, c.g, c.b);
+        }
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+        sky.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        envMap = pmrem.fromScene(sky, 0.02).texture;
+        pmrem.dispose(); geo.dispose();
+      }
+      return envMap;
+    }
+    function postProcessing() {
+      if (!composer) {
+        // HDR buffer on a real GPU; software renderers blend glass into it badly.
+        const rtType = /SwiftShader|llvmpipe|softpipe/i.test(GPU) ? THREE.UnsignedByteType : THREE.HalfFloatType;
+        composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio(), { type: rtType }));
+        composer.addPass(new RenderPass(scene, camera));
+        aoPass = new GTAOPass(scene, camera, innerWidth, innerHeight);
+        aoPass.blendIntensity = 0.85;
+        aoPass.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, thickness: 1.5, scale: 1.0, samples: 16 });
+        aoPass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+        // Glass lets light through: keep it out of the AO pass's depth and normals.
+        const hideGlass = aoPass.overrideVisibility.bind(aoPass);
+        aoPass.overrideVisibility = () => {
+          hideGlass();
+          scene.traverse((o) => {
+            if (o.isMesh && o.material?.transparent && o.visible) { aoPass._visibilityCache.set(o, o.visible); o.visible = false; }
+          });
+        };
+        composer.addPass(aoPass);
+        composer.addPass(new OutputPass());
+        composer.setPixelRatio(renderer.getPixelRatio());
+        composer.setSize(innerWidth, innerHeight);
+      }
+      return composer;
+    }
+    const handleMaterials = {};
+    // Brushed steel: mirror-like with reflections (high), soft satin without.
+    const handleMaterial = (hq) => handleMaterials[hq] = handleMaterials[hq] || new THREE.MeshStandardMaterial({
+      color: hq ? 0xc8c8cc : 0xb4b4ba, metalness: hq ? 0.95 : 0.35, roughness: hq ? 0.28 : 0.45 });
+    const glassMaterials = {};
+    function glassMaterial(hq) {
+      const key = hq ? 'hq' : 'std';
+      if (!glassMaterials[key]) {
+        glassMaterials[key] = hq
+          ? new THREE.MeshStandardMaterial({ color: 0x9cb6c2, metalness: 0.1, roughness: 0.05, transparent: true,
+              opacity: 0.2, envMapIntensity: 1.0, depthWrite: false, side: THREE.DoubleSide })
+          : new THREE.MeshStandardMaterial({ color: 0xbcd8e4, metalness: 0, roughness: 0.1, transparent: true,
+              opacity: 0.22, depthWrite: false, side: THREE.DoubleSide });
+      }
+      return glassMaterials[key];
+    }
+    // The sun's shadow box hugs the building, so a 4k shadow map stays sharp.
+    function fitSun() {
+      if (!model) return;
+      const box = new THREE.Box3().setFromObject(model), centre = box.getCenter(new THREE.Vector3());
+      const radius = Math.max(4, box.getSize(new THREE.Vector3()).length() / 2 + 2);
+      const dir = new THREE.Vector3(0.55, 0.85, 0.35).normalize();
+      sun.position.copy(centre).addScaledVector(dir, radius * 2);
+      sun.target.position.copy(centre);
+      if (!sun.target.parent) scene.add(sun.target);
+      const cam = sun.shadow.camera;
+      cam.left = cam.bottom = -radius; cam.right = cam.top = radius;
+      cam.near = 0.5; cam.far = radius * 4;
+      cam.updateProjectionMatrix();
+    }
+    function applyQuality() {
+      const hq = highQuality();
+      btnQuality.textContent = `Quality: ${hq ? 'high' : 'standard'}${qualityChoice ? '' : ' (auto)'}`;
+      renderer.shadowMap.enabled = hq;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = hq ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+      renderer.toneMappingExposure = hq ? 0.85 : 1.0;
+      scene.environment = hq ? environmentMap() : null;
+      hemi.intensity = hq ? 0.45 : 0.9;
+      sun.intensity = hq ? 2.2 : 1.4;
+      sun.castShadow = hq;
+      sun.shadow.mapSize.set(hq ? 4096 : 1024, hq ? 4096 : 1024);
+      sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.03;
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+      if (hq) fitSun();
+      if (lookMaterials.wood) lookMaterials.wood.roughness = hq ? 0.55 : 0.9;   // a waxed floor catches the light
+      model?.traverse((o) => {
+        if (!o.isMesh) return;
+        const glass = /(^|_)glass$/.test(o.name || o.parent?.name || '');
+        if (glass) { o.material = glassMaterial(hq); o.castShadow = false; o.receiveShadow = false; return; }
+        if (/handle$/.test(o.name || '')) o.material = handleMaterial(hq);
+        o.castShadow = hq && o.visible; o.receiveShadow = hq;
+      });
+      outdoors.traverse((o) => {
+        if (!o.isMesh) return;
+        o.castShadow = hq && o.isInstancedMesh; o.receiveShadow = hq && !o.isInstancedMesh;
+      });
+      ground.receiveShadow = hq;
+      // Lighting and tone mapping are compiled into the shaders: rebuild them.
+      // The room light fills shade softly; walls keep it low so the sun reads.
+      scene.traverse((o) => {
+        if (!o.material) return;
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+          if ('envMapIntensity' in m && !m.isMeshPhysicalMaterial && !m.metalness) m.envMapIntensity = 0.6;
+          m.needsUpdate = true;
+        }
+      });
+    }
+    btnQuality.onclick = () => {
+      qualityChoice = highQuality() ? 'standard' : 'high';
+      try { localStorage.setItem(QUALITY_KEY, qualityChoice); } catch (e) { /* private mode */ }
+      applyQuality();
+    };
+    renderer.xr.addEventListener('sessionstart', applyQuality);
+    renderer.xr.addEventListener('sessionend', applyQuality);
+    const NO_POST = new URLSearchParams(location.search).get('post') === '0';
+    function draw() {
+      // Post-processing does not run inside a WebXR session; shadows,
+      // reflections and glass still do.
+      if (highQuality() && !renderer.xr.isPresenting && !NO_POST) postProcessing().render();
+      else renderer.render(scene, camera);
+    }
+
+    // ---- Doors: click one (in VR, point the controller at it and pull the
+    // trigger) to swing it open, away from you; again to shut it. Leaves hang
+    // on their hinge in the model, so a door turns about its own y axis. ----
+    const DOOR_OPEN = THREE.MathUtils.degToRad(88), DOOR_SPEED = 2.4;  // rad/s
+    const _yAxis = new THREE.Vector3(0, 1, 0), _dq = new THREE.Quaternion();
+    let doorLeaves = [], lastDoorTick = performance.now();
+    function setupDoors() {
+      doorLeaves = [];
+      model?.traverse((o) => {
+        if (!/(^|_)door_\d+$/.test(o.name || '') || /(^|_)door_\d+$/.test(o.parent?.name || '')) return;
+        const leaf = o.isMesh ? o : o.children.find((c) => c.isMesh && !/handle$/.test(c.name));
+        if (!leaf) return;
+        leaf.geometry.computeBoundingBox();
+        doorLeaves.push({ node: o, base: o.quaternion.clone(), angle: 0, target: 0,
+                          mirror: leaf.geometry.boundingBox.max.x <= 1e-3 });
+      });
+    }
+    function shown(o) { for (; o; o = o.parent) if (!o.visible) return false; return true; }
+    // The first thing the ray meets, if it is a door (walls in front block it).
+    function doorHit(ray) {
+      if (!model || !doorLeaves.length) return null;
+      const hit = ray.intersectObject(model, true).find((h) => shown(h.object) && !/glass$/.test(h.object.name || ''));
+      if (!hit) return null;
+      for (let o = hit.object; o; o = o.parent) {
+        const door = doorLeaves.find((d) => d.node === o);
+        if (door) return { door, distance: hit.distance };
+      }
+      return null;
+    }
+    function toggleDoor(door, from) {
+      if (Math.abs(door.target) > 1e-3) { door.target = 0; return false; }
+      door.node.updateWorldMatrix(true, false);
+      const side = door.node.worldToLocal(from.clone()).z >= 0 ? 1 : -1;
+      door.target = side * (door.mirror ? -1 : 1) * DOOR_OPEN;   // swing away from whoever pushes
+      return true;
+    }
+    function setAllDoors(open) {
+      const eye = camera.getWorldPosition(new THREE.Vector3());
+      for (const d of doorLeaves) { d.target = 0; if (open) toggleDoor(d, eye); }
+    }
+    function animateDoors() {
+      const now = performance.now(), dt = Math.min(0.1, (now - lastDoorTick) / 1000);
+      lastDoorTick = now;
+      for (const d of doorLeaves) {
+        if (d.angle === d.target) continue;
+        const diff = d.target - d.angle, step = DOOR_SPEED * dt * (0.35 + 0.65 * Math.min(1, Math.abs(diff)));
+        d.angle = Math.abs(diff) <= step ? d.target : d.angle + Math.sign(diff) * step;
+        d.node.quaternion.copy(d.base).multiply(_dq.setFromAxisAngle(_yAxis, d.angle));
+      }
+    }
+    {
+      const pick = new THREE.Raycaster(), pointer = new THREE.Vector2();
+      let downAt = null;
+      renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY, performance.now()]; });
+      renderer.domElement.addEventListener('pointerup', (e) => {
+        if (!downAt || renderer.xr.isPresenting) return;
+        const [x, y, t] = downAt; downAt = null;
+        if (Math.hypot(e.clientX - x, e.clientY - y) > 6 || performance.now() - t > 500) return;  // a drag
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+        pick.setFromCamera(pointer, camera);
+        const hit = doorHit(pick);
+        if (hit) toggleDoor(hit.door, camera.getWorldPosition(new THREE.Vector3()));
+      });
+    }
+    applyQuality();
 
     // ---- Roof: hidden while orbiting (so you can look into the rooms), shown
     // in VR (so walking through feels like being inside a house). The button
@@ -1202,6 +1493,7 @@
         if (a.type === 'teleport') teleportTo(a.room);
         else if (a.type === 'route') drawRoute(a.points || [], a.exit);
         else if (a.type === 'highlight') markRooms(a.rooms || []);
+        else if (a.type === 'doors') setAllDoors(!!a.open);
         else if (a.type === 'outdoors') { outdoorsChoice = !!a.on; store(OUT_KEY, a.on ? 'on' : 'off'); applySurroundings(); }
         else if (a.type === 'look') { lookTextured = !!a.textured; store(LOOK_KEY, lookTextured ? 'textured' : 'plain'); applyLook(); }
         else if (a.type === 'roof') { if (a.style) setRoofStyle(a.style); roofChoice = !!a.on; applyRoof(); }
@@ -1380,8 +1672,22 @@
           }
           return best;
         },
+        quality: () => ({ high: highQuality(), gpu: GPU }),
+        doors: (open) => { if (open !== undefined) setAllDoors(open); return doorLeaves.length; },
+        // Stand in front of door k at eye height (for screenshots).
+        doorView(k = 0, back = 2.2, side = 1) {
+          const d = doorLeaves[k]; if (!d) return null;
+          d.node.updateWorldMatrix(true, false);
+          const hinge = new THREE.Vector3().setFromMatrixPosition(d.node.matrixWorld);
+          const along = new THREE.Vector3(d.mirror ? -1 : 1, 0, 0).transformDirection(d.node.matrixWorld);
+          const across = new THREE.Vector3(0, 0, side).transformDirection(d.node.matrixWorld);
+          const mid = hinge.clone().addScaledVector(along, 0.45);
+          camera.position.copy(mid).addScaledVector(across, back).add(new THREE.Vector3(0.35, 1.6, 0));
+          controls.target.copy(mid).add(new THREE.Vector3(0, 1.05, 0)); controls.update();
+          return [camera.position.toArray().map((v) => +v.toFixed(2))];
+        },
         stats() {
-          renderer.render(scene, camera);
+          draw();
           let tris = 0;
           scene.traverse((o) => {
             if (!o.visible || !o.isMesh) return;
@@ -1414,13 +1720,15 @@
     renderer.setAnimationLoop(() => {
       if (!simVR) controls.update();
       updateAim();
-      renderer.render(scene, camera);
+      animateDoors();
+      draw();
     });
 
     addEventListener('resize', () => {
       camera.aspect = innerWidth / innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(innerWidth, innerHeight);
+      if (composer) { composer.setSize(innerWidth, innerHeight); aoPass.setSize(innerWidth, innerHeight); }
     });
   </script>
 </body>

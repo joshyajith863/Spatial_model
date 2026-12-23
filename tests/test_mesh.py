@@ -58,7 +58,7 @@ def _opening_plan(kind: str) -> NormalizedFloorplan:
 
 def _wall_volume(plan: NormalizedFloorplan, **options) -> float:
     scene, _ = build_scene(plan, MeshOptions(include_floors=False, **options))
-    return float(sum(mesh.volume for mesh in scene.geometry.values()))
+    return float(scene.geometry["walls"].volume)
 
 
 SOLID_H = 2.7

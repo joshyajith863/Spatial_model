@@ -252,6 +252,37 @@ Cost: about 18 draw calls and 27k triangles for the Duplex with everything on (7
 calls plain), four small textures, no real-time shadows: well within what a standalone
 headset like a Quest renders at full frame rate.
 
+## Quality: high on a PC with a graphics card
+
+The viewer has a **Quality** button. *High* adds what a dedicated GPU (NVIDIA, AMD,
+Apple M-series, Intel Arc) handles easily:
+
+- soft sun shadows (a 4k shadow map fitted to the building),
+- light and reflections from a sky dome (blue above, warm bounce from the ground),
+- filmic tone mapping, so bright walls and dark corners both keep detail,
+- ambient occlusion: soft darkening where walls meet floors and each other (desktop only;
+  post-processing does not run inside a WebXR session, the rest does),
+- glass that reflects the sky, waxed floors, steel door handles.
+
+Automatic: high when the browser reports a dedicated GPU; standard on phones, standalone
+headsets, integrated/unknown GPUs and software rendering. The button (or
+`?quality=high|standard`) overrides it and is remembered. A Quest on **Link / Air Link**
+runs the PC's browser, so it gets high quality in VR too.
+
+## Doors and windows in 3D
+
+Every door cut gets a **frame** (lining and casings on both faces), a **panelled oak leaf**
+and **lever handles** on both sides; doorways wider than 1.3 m get a pair of leaves, and
+openings over 2.4 m (garages, open passages) a frame only. Every window gets a **pane of
+glass**.
+
+- **Click a door** (or point the VR controller at it and pull the trigger, within 4 m) and
+  it swings open, away from you; again to close it. Say *open the doors* / *close the doors*
+  for all of them.
+- In the GLB each leaf is its own node (`door_N`, `L{i}_door_N` per floor) with its pivot on
+  the hinge, so other tools can animate it too. `MeshOptions(include_doors=False,
+  include_glass=False)` leaves them out.
+
 ## Floors and buildings
 
 A house with several floors is a **building**: one plan per floor, stacked.

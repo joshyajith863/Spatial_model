@@ -44,6 +44,8 @@ class MeshOptions:
     include_floors: bool = True
     include_ceiling: bool = False  # optional; ceilings make interiors feel closed-in
     include_cabinets: bool = True  # built-in wardrobes read from raster plans
+    include_glass: bool = True     # a pane of glass in each window
+    include_doors: bool = True     # frames, leaves and handles in each door cut
     # Openings: cut door/window voids out of the wall slabs.
     include_openings: bool = True
     door_height_m: float = DEFAULT_DOOR_HEIGHT_M
@@ -352,6 +354,171 @@ def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):
     return cuts
 
 
+GLASS_RGBA = [0.62, 0.78, 0.86, 0.28]
+GLASS_M = 0.024  # pane thickness
+
+
+def _glass_mesh(floorplan: NormalizedFloorplan, opts: MeshOptions) -> trimesh.Trimesh | None:
+    """A pane of glass in every window cut, in the middle of the wall."""
+    top = max(0.0, opts.wall_height_m)
+    walls = [(w, _wall_polygon(w, _thickness(w, opts))) for w in floorplan.walls]
+    panes = []
+    for opening in _anchored_openings(floorplan, opts):
+        if opening.kind != "window":
+            continue
+        sill = opening.sill_m if opening.sill_m is not None else opts.window_sill_m
+        z0, z1 = min(sill, top), min(opening.head_m or opts.window_head_m, top)
+        if z1 - z0 <= 0.05:
+            continue
+        footprint = _opening_polygon(opening, _opening_thickness(floorplan, opening, opts))
+        if footprint is not None:
+            footprint = _closed_ends(floorplan, opening, footprint, opts, walls)
+        if footprint is None:
+            continue
+        # The opening's centre line, run on past both ends, clipped to the cut.
+        a = np.array([opening.start.x, opening.start.y])
+        b = np.array([opening.end.x, opening.end.y])
+        u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+        line = LineString([tuple(a - u), tuple(b + u)]).buffer(GLASS_M / 2, cap_style=2)
+        pane = footprint.intersection(line)
+        for mesh in _extrude_to_world(pane, z1 - z0):
+            mesh.apply_translation([0.0, z0, 0.0])
+            panes.append(mesh)
+    glass = _combine(panes)
+    return _flat(glass) if glass is not None else None
+
+
+# --- Doors: frame, leaf and handles ----------------------------------------
+DOOR_RGBA = [0.80, 0.68, 0.52, 1.0]      # oiled oak leaf
+FRAME_RGBA = [0.95, 0.94, 0.91, 1.0]     # painted frame and casing
+HANDLE_RGBA = [0.78, 0.78, 0.80, 1.0]    # brushed steel
+LINING_M = 0.035      # frame lining inside the opening
+CASING_W_M = 0.07     # casing (architrave) on each wall face
+CASING_PROUD_M = 0.012
+LEAF_M = 0.04
+DOUBLE_LEAF_M = 1.3   # wider doorways get two leaves
+MAX_LEAF_OPENING_M = 2.4  # wider still: an open passage or a garage, frame only
+
+
+def _box(x0, x1, y0, y1, z0, z1) -> trimesh.Trimesh:
+    return trimesh.creation.box(
+        extents=[x1 - x0, y1 - y0, z1 - z0],
+        transform=trimesh.transformations.translation_matrix([(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2]))
+
+
+def _handle(x: float, height: float, side: float) -> trimesh.Trimesh:
+    """Lever handles on both faces of a leaf; `side` = +1 lever toward +x."""
+    parts = []
+    for face in (1.0, -1.0):
+        z = face * (LEAF_M / 2)
+        rose = trimesh.creation.cylinder(radius=0.026, height=0.012, sections=24)
+        rose.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        rose.apply_translation([x, height, z + face * 0.006])
+        neck = trimesh.creation.cylinder(radius=0.009, height=0.045, sections=12)
+        neck.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        neck.apply_translation([x, height, z + face * 0.03])
+        lever = _box(min(x, x + side * 0.13), max(x, x + side * 0.13), height - 0.011, height + 0.011,
+                     z + face * 0.045, z + face * 0.067)
+        lever.apply_translation([0, 0, 0])
+        parts += [rose, neck, lever]
+    plate = trimesh.util.concatenate(parts)
+    return plate
+
+
+def _door_parts(floorplan: NormalizedFloorplan, opts: MeshOptions):
+    """(frames, leaves) for every door cut. Frames is one mesh in world
+    coordinates. Each leaf is (leaf mesh, handle mesh, matrix): the meshes are
+    in the leaf's own frame (x along the door from its hinge, y up, z across
+    the wall) and the matrix puts the hinge in the world, so a viewer can
+    swing the leaf by turning its node about y."""
+    top = max(0.0, opts.wall_height_m)
+    walls = [(w, _wall_polygon(w, _thickness(w, opts))) for w in floorplan.walls]
+    frames, leaves = [], []
+    for opening in _anchored_openings(floorplan, opts):
+        if opening.kind != "door":
+            continue
+        height = min(opening.head_m or opts.door_height_m, top)
+        thick = _opening_thickness(floorplan, opening, opts)
+        footprint = _opening_polygon(opening, thick)
+        if footprint is not None:
+            footprint = _closed_ends(floorplan, opening, footprint, opts, walls)
+        if footprint is None or height < 1.0:
+            continue
+        a = np.array([opening.start.x, opening.start.y])
+        b = np.array([opening.end.x, opening.end.y])
+        u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+        along = [float(np.dot(np.array(c) - a, u)) for c in footprint.exterior.coords]
+        s0, s1 = min(along), max(along)
+        width = s1 - s0
+        if width < 0.5:
+            continue
+        theta = float(np.arctan2(u[1], u[0]))
+
+        def placed(origin_s):
+            p = a + u * origin_s
+            m = trimesh.transformations.rotation_matrix(theta, [0, 1, 0])
+            m[:3, 3] = [p[0], 0.0, -p[1]]
+            return m
+
+        base = placed(s0)
+        half = thick / 2
+        # Lining inside the opening, casing proud of both wall faces.
+        parts = [_box(0, LINING_M, 0, height, -half, half),
+                 _box(width - LINING_M, width, 0, height, -half, half),
+                 _box(0, width, height - LINING_M, height, -half, half)]
+        for face in (1.0, -1.0):
+            z0, z1 = sorted([face * half, face * (half + CASING_PROUD_M)])
+            parts += [_box(-CASING_W_M + LINING_M, LINING_M, 0, height + CASING_W_M - LINING_M, z0, z1),
+                      _box(width - LINING_M, width + CASING_W_M - LINING_M, 0, height + CASING_W_M - LINING_M, z0, z1),
+                      _box(-CASING_W_M + LINING_M, width + CASING_W_M - LINING_M,
+                           height - LINING_M, height + CASING_W_M - LINING_M, z0, z1)]
+        frame = trimesh.util.concatenate(parts)
+        frame.apply_transform(base)
+        frames.append(frame)
+
+        if width > MAX_LEAF_OPENING_M:
+            continue
+        clear = width - 2 * LINING_M
+        leaf_h = height - LINING_M - 0.004
+        count = 2 if width > DOUBLE_LEAF_M else 1
+        leaf_w = clear / count - 0.004
+        for k in range(count):
+            # Leaf 0 hangs on the start jamb and runs +x; a second leaf hangs
+            # on the far jamb and runs -x.
+            sign = 1.0 if k == 0 else -1.0
+            x0, x1 = sorted([sign * 0.003, sign * (0.003 + leaf_w)])
+            leaf = _box(x0, x1, 0.012, leaf_h, -LEAF_M / 2, LEAF_M / 2)
+            grip = sign * (0.003 + leaf_w - 0.065)
+            handle = _handle(grip, 1.0, -sign)
+            hinge = s0 + LINING_M if k == 0 else s1 - LINING_M
+            leaves.append((leaf, handle, placed(hinge)))
+    return (_flat(trimesh.util.concatenate(frames)) if frames else None), leaves
+
+
+def _flat(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Sharp edges: each face gets its own vertices, so the exported normals
+    are the faces' (boxes otherwise come out with no normals, or rounded)."""
+    mesh.unmerge_vertices()
+    normals = np.zeros((len(mesh.vertices), 3))
+    normals[mesh.faces.ravel()] = np.repeat(mesh.face_normals, 3, axis=0)
+    mesh.vertex_normals = normals  # set now, so the glTF carries them
+    return mesh
+
+
+def _add_door_leaves(scene, leaves, offset, prefix: str = "") -> None:
+    for k, (leaf, handle, matrix) in enumerate(leaves):
+        name = f"{prefix}door_{k}"
+        m = matrix.copy()
+        m[:3, 3] += np.asarray(offset, dtype=float)
+        _paint(_flat(leaf), DOOR_RGBA)
+        scene.add_geometry(leaf, node_name=name, geom_name=name, transform=m)
+        _flat(handle)
+        handle.visual.material = trimesh.visual.material.PBRMaterial(
+            baseColorFactor=HANDLE_RGBA, metallicFactor=0.9, roughnessFactor=0.3)
+        scene.add_geometry(handle, node_name=f"{name}_handle", geom_name=f"{name}_handle",
+                           parent_node_name=name)
+
+
 def _wall_meshes(floorplan: NormalizedFloorplan, wall_geom, opts: MeshOptions):
     """Extrude walls band by band so openings become real voids.
 
@@ -505,7 +672,9 @@ def _cabinet_mesh(floorplan: NormalizedFloorplan, wall_height: float) -> trimesh
 def _paint(mesh: trimesh.Trimesh, rgba) -> trimesh.Trimesh:
     r, g, b, a = rgba
     mesh.visual.material = trimesh.visual.material.PBRMaterial(
-        baseColorFactor=[r, g, b, a], metallicFactor=0.0, roughnessFactor=0.9
+        baseColorFactor=[r, g, b, a], metallicFactor=0.0,
+        roughnessFactor=0.05 if a < 1.0 else 0.9,
+        alphaMode="BLEND" if a < 1.0 else None,
     )
     return mesh
 
@@ -586,6 +755,21 @@ def build_scene(floorplan: NormalizedFloorplan, opts: MeshOptions | None = None)
         scene.add_geometry(walls, node_name="walls", geom_name="walls")
     if floors is not None:
         scene.add_geometry(floors, node_name="floors", geom_name="floors")
+
+    if opts.include_glass and opts.include_openings and walls is not None:
+        glass = _glass_mesh(floorplan, opts)
+        if glass is not None:
+            glass.apply_translation(shift)
+            _paint(glass, GLASS_RGBA)
+            scene.add_geometry(glass, node_name="glass", geom_name="glass")
+
+    if opts.include_doors and opts.include_openings and walls is not None:
+        frames, leaves = _door_parts(floorplan, opts)
+        if frames is not None:
+            frames.apply_translation(shift)
+            _paint(frames, FRAME_RGBA)
+            scene.add_geometry(frames, node_name="door_frames", geom_name="door_frames")
+        _add_door_leaves(scene, leaves, shift)
 
     if opts.include_cabinets and floorplan.cabinets:
         cabinets = _cabinet_mesh(floorplan, opts.wall_height_m)
@@ -755,6 +939,7 @@ def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = No
         raise ValueError("A building needs at least one level.")
     warnings: list[str] = []
     placed = []  # (index, name, mesh, rgba)
+    door_leaves = []  # (index, [(leaf, handle, matrix)])
     anchors = []  # (name, x, y, elevation)
     top_index = max(range(len(levels)), key=lambda i: levels[i].elevation_m)
 
@@ -789,6 +974,19 @@ def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = No
         if stairs is not None:
             stairs.apply_translation(lift)
             placed.append((i, f"L{i}_stairs", stairs, [0.70, 0.62, 0.52, 1.0]))
+
+        if opts.include_glass and opts.include_openings and walls is not None:
+            glass = _glass_mesh(fp, level_opts)
+            if glass is not None:
+                glass.apply_translation(lift)
+                placed.append((i, f"L{i}_glass", glass, GLASS_RGBA))
+
+        if opts.include_doors and opts.include_openings and walls is not None:
+            frames, leaves = _door_parts(fp, level_opts)
+            if frames is not None:
+                frames.apply_translation(lift)
+                placed.append((i, f"L{i}_door_frames", frames, FRAME_RGBA))
+            door_leaves.append((i, leaves))
 
         if opts.include_cabinets and fp.cabinets:
             cabinets = _cabinet_mesh(fp, level_opts.wall_height_m)
@@ -836,6 +1034,8 @@ def build_building_scene(levels: list[LevelInput], opts: MeshOptions | None = No
         mesh.apply_translation(shift)
         _paint(mesh, rgba)
         scene.add_geometry(mesh, node_name=name, geom_name=name)
+    for i, leaves in door_leaves:
+        _add_door_leaves(scene, leaves, [shift[0], shift[1] + levels[i].elevation_m, shift[2]], f"L{i}_")
     if opts.include_anchors:
         for name, x, y, elevation in anchors:
             matrix = np.eye(4)

@@ -30,12 +30,12 @@ from app.models import NormalizedFloorplan
 
 INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "where_am_i",
            "where_is", "list_rooms", "count_rooms", "room_info", "describe_plan", "roof",
-           "view", "scenery", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
+           "view", "scenery", "doors", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
            "unknown")
 
 HELP = ("You can say: take me to the kitchen; how do I get to the bedroom; how big is this "
         "room; where is the nearest exit; what rooms are there; tell me about the hall; "
-        "show or hide the roof, or make it flat; show the trees; textured walls; how bright is the kitchen; is the bedroom well ventilated; "
+        "show or hide the roof, or make it flat; show the trees; textured walls; open the doors; how bright is the kitchen; is the bedroom well ventilated; "
         "which rooms are dark; or fix the plan, like: this room is the sauna.")
 
 
@@ -82,6 +82,7 @@ _RULES: list[tuple[str, str]] = [
                 r"(?P<plain>plain|simple|flat colou?red?))\s+(?:walls|materials|textures|look)$"),
     ("scenery", r"^(?:make (?:it|the walls|the house) )(?:look )?(?:(?P<textured>realistic|textured|real)|"
                 r"(?P<plain>plain|simple))$"),
+    ("doors", r"^(?:(?P<open>open|swing open|unlock)|(?P<close>close|shut|lock))\s+(?:all\s+)?(?:the\s+|every\s+)?doors?(?:\s+(?:please|now))?$"),
     ("roof", r"^(?P<off>hide|remove|turn off|take off|take away|lose)\s+" + _THE + r"roof$"),
     ("roof", r"^" + _THE + r"roof\s+(?:(?P<on>on)|(?P<off>off))$"),
     ("view", r"^(?:(?P<top>top view|bird'?s?[- ]eye(?: view)?|(?:view|look) from above|"
@@ -387,7 +388,7 @@ def respond(text: str, ctx: Context) -> Reply:
 
 def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
     fp, graph = ctx.fp, ctx.graph
-    if not fp.rooms and intent not in ("help", "roof", "scenery", "view", "undo", "correction"):
+    if not fp.rooms and intent not in ("help", "roof", "scenery", "doors", "view", "undo", "correction"):
         return Reply("This plan has no rooms yet, so I can't answer that.", intent)
 
     if intent == "help":
@@ -409,6 +410,10 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
         textured = "plain" not in slots
         return Reply("Textured walls on." if textured else "Plain walls.", intent,
                      [{"type": "look", "textured": textured}])
+    if intent == "doors":
+        opening = "close" not in slots
+        return Reply("Opening the doors." if opening else "Closing the doors.", intent,
+                     [{"type": "doors", "open": opening}])
     if intent == "roof":
         style = "flat" if "flat" in slots else "pitched" if "pitched" in slots else None
         on = "on" in slots or style is not None
