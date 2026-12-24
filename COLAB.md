@@ -1,5 +1,7 @@
 # Training on Google Colab (GPU)
 
+Only for training the image model yourself. To run the app, see [`README.md`](README.md).
+
 The repo is self-contained: **code is in git, the dataset is not** (`data/` is
 gitignored — 4k images don't belong in git). `scripts/convert_cubicasa_yolo.py`
 rebuilds the dataset by downloading CubiCasa5K (COCO/Parquet) from HuggingFace,
@@ -160,7 +162,7 @@ python main.py load yolo --weights path/to/best.pt
   import torch; print(torch.cuda.is_available())   # must be True
   ```
 
-  `main.py train` and `scripts/train_yolo.py` now print this diagnosis instead of
+  `main.py train` and `scripts/train_yolo.py` print this diagnosis instead of
   Ultralytics' three-line traceback, and exit 1 without starting a run.
 - **Disconnected runtime** → rerun steps 1–2, then resume from Drive
   (`--resume .../last.pt`). The HF dataset download is cached within a session only.

@@ -1,4 +1,5 @@
 // The two table views: everything read from the plan, and light and air by room.
+import { plain } from "./words.js";
 import { LEGEND_GRADIENT, STATUS_CLASS } from "./daylight.js";
 import PlanView from "./PlanView.jsx";
 
@@ -32,7 +33,7 @@ export function Details({ floorplan }) {
         <tbody>
           {floorplan.rooms.map((r) => (
             <tr key={r.id}>
-              <td>{r.id}</td>
+              <td>{plain(r.id, true)}</td>
               <td>{r.label || "—"}</td>
               <td>{r.area_m2.toFixed(2)} m²</td>
               <td title={r.label_reason || ""}>
@@ -99,7 +100,7 @@ export function LightView({ env, floorplan, building, level }) {
           <tbody>
             {lv.rooms.map((r) => (
               <tr key={r.room_id}>
-                <td>{r.name || r.label || r.room_id}</td>
+                <td>{plain(r.name || r.label || r.room_id, true)}</td>
                 <td>{r.daylight.avg_df.toFixed(1)}%</td>
                 <td>{r.daylight.avg_lux}</td>
                 <td>{r.daylight.target_df ? `${r.daylight.target_df}%` : "—"}</td>

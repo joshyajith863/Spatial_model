@@ -353,7 +353,13 @@ def _closed_ends(floorplan: NormalizedFloorplan, opening, footprint, opts: MeshO
             return None  # nothing sensible left to cut
         band = LineString([a, b]).buffer(10.0, cap_style=2)  # keep only this stretch along the wall
         footprint = footprint.intersection(band)
-    return None if footprint.is_empty or footprint.area < 1e-4 else footprint
+    # Trimmed at a crossing wall, a slanted opening can leave a sliver on that
+    # wall's far side. A door is one hole; a window may go on past the wall.
+    pieces = sorted(getattr(footprint, "geoms", [footprint]), key=lambda g: g.area, reverse=True)
+    pieces = [g for g in pieces if g.area >= max(1e-4, 0.1 * pieces[0].area)]
+    if not pieces:
+        return None
+    return pieces[0] if opening.kind == "door" or len(pieces) == 1 else unary_union(pieces)
 
 
 def _opening_cuts(floorplan: NormalizedFloorplan, opts: MeshOptions):

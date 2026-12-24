@@ -200,4 +200,4 @@ def several_floors_note(fp: NormalizedFloorplan) -> str | None:
     if count < 2:
         return None
     return (f"Several floors on one sheet: {count} separate plans were found. "
-            "Split them into a building (one level each) to stack them in 3D.")
+            "Split them into floors to stack them in 3D.")

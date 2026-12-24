@@ -495,8 +495,9 @@ export function createFurnisher(ctx) {
   load.onchange = () => { const f = load.files[0]; load.value = ''; if (f) loadFile(f); };
   async function loadFile(f) {
     try {
-      const saved = JSON.parse(await f.text());
-      if (!Array.isArray(saved.floors)) throw new Error('That is not a saved design.');
+      let saved = null;
+      try { saved = JSON.parse(await f.text()); } catch { /* not our file: said below */ }
+      if (!Array.isArray(saved?.floors)) throw new Error('That is not a saved design.');
       let lost = 0;
       for (const [level, plan] of plans) {
         const d = saved.floors[level];

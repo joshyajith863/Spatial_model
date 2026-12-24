@@ -89,7 +89,7 @@ _RULES: list[tuple[str, str]] = [
     ("doors", r"^(?:(?P<open>open|swing open|unlock)|(?P<close>close|shut|lock))\s+(?:all\s+)?(?:the\s+|every\s+)?doors?(?:\s+(?:please|now))?$"),
     ("roof", r"^(?P<off>hide|remove|turn off|take off|take away|lose)\s+" + _THE + r"roof$"),
     ("roof", r"^" + _THE + r"roof\s+(?:(?P<on>on)|(?P<off>off))$"),
-    ("view", r"^(?:(?P<top>top view|bird'?s?[- ]eye(?: view)?|(?:view|look) from above|"
+    ("view", r"^(?:(?P<top>top view|bird'?s?[- ]eye(?: view)?|(?:view |look |see it )?from (?:above|the top)|"
              r"overview|show (?:me )?(?:the )?whole (?:plan|house|building|thing))|"
              r"(?P<reset>reset(?: the)? view|start(?:ing)? (?:view|position)|go back to the start))$"),
     ("where_am_i", r"^(?:where am i|which room am i in|what room (?:is this|am i in)|"
@@ -353,6 +353,7 @@ class Context:
     cost: Callable[[str], object] | None = None     # the building cost; None if not about it
     furnish: Callable[[str], object] | None = None  # furniture and materials; None if not about them
     undo_furnish: Callable[[], bool] | None = None  # True when furnishing was the last change
+    placed: list = field(default_factory=list)      # furniture on this floor
 
 
 def _resolve(ctx: Context, ref: str | None) -> str:

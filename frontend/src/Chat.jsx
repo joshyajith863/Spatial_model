@@ -1,4 +1,5 @@
 // The chat: messages, the box to type in, and the commands menu.
+import { plain } from "./words.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GROUPS, search } from "./commands.js";
 import { CostCard } from "./Cost.jsx";
@@ -77,7 +78,7 @@ export default function Chat({ messages, busy, chips, onSend, onAttach, onDo, mi
   useEffect(() => {      // to the newest message; a long one from its first line
     const log = end.current?.parentElement, newest = end.current?.previousElementSibling;
     if (!log) return;
-    const top = newest && newest.offsetHeight > log.clientHeight * 0.8 ? newest.offsetTop - log.offsetTop - 4 : log.scrollHeight;
+    const top = newest && newest.offsetHeight > log.clientHeight * 0.8 ? newest.offsetTop - log.offsetTop - 14 : log.scrollHeight;
     log.scrollTo({ top, behavior: "smooth" });
   }, [last, busy, all]);
   useEffect(() => {
@@ -108,15 +109,15 @@ export default function Chat({ messages, busy, chips, onSend, onAttach, onDo, mi
           <div className="log" aria-live="polite">
             {shown.map((m) => (
               <div key={m.id} className={`msg msg--${m.role} ${m.bad ? "msg--bad" : ""}`}>
-                {m.text && <p>{m.role === "app" ? <Words text={m.text} /> : m.text}</p>}
+                {m.text && <p>{m.role === "app" ? <Words text={plain(m.text)} /> : m.text}</p>}
                 {m.cost && <CostCard cost={m.cost} />}
                 {m.items?.length > 0 && (
                   <ul className="cards">
                     {m.items.map((it, i) => (
                       <li key={i} className="card">
                         {it.image && <img src={it.image} alt="" />}
-                        <b>{it.title}</b>
-                        {it.lines?.filter(Boolean).map((l, j) => <span key={j}>{l}</span>)}
+                        <b>{plain(it.title)}</b>
+                        {it.lines?.filter(Boolean).map((l, j) => <span key={j}>{plain(l)}</span>)}
                         <Buttons list={it.buttons} busy={busy} onSend={send} onDo={onDo} onFill={fill} />
                       </li>
                     ))}

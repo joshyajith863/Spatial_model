@@ -11,6 +11,7 @@ const DEFAULT_WALL_M = 0.15;
 // Tread lines of a stair footprint: parallel to the side as long as the stair
 // is wide, evenly spaced along the other side.
 // Names a machine guessed (LLM or rules) are shown with a "?" until a person confirms.
+import { plain } from "./words.js";
 const assumed = (room) => room.label && (room.label_source === "llm" || room.label_source === "rules");
 
 function roomTitle(room) {
@@ -18,7 +19,7 @@ function roomTitle(room) {
     human: "named by you", drawing: "from the drawing", ocr: "read from the drawing",
     fixtures: "from its fixtures", llm: "assumed by the LLM", rules: "assumed by rules",
   }[room.label_source];
-  const parts = [room.id, room.label, from, room.label_reason].filter(Boolean);
+  const parts = [plain(room.id, true), room.label, from, room.label_reason].filter(Boolean);
   return parts.join(" · ");
 }
 
@@ -145,7 +146,7 @@ export default function PlanView({ floorplan, highlight = [], heat = null, idea 
               className={`room-label ${hover === room.id ? "room-label--hover" : ""} ${assumed(room) ? "room-label--assumed" : ""}`}
             >
               <title>{roomTitle(room)}</title>
-              <tspan x={cx} dy="-0.2em">{room.label ? `${room.label}${assumed(room) ? "?" : ""}` : room.id}</tspan>
+              <tspan x={cx} dy="-0.2em">{room.label ? `${room.label}${assumed(room) ? "?" : ""}` : plain(room.id, true)}</tspan>
               <tspan x={cx} dy="1.2em" className="room-area">{room.area_m2.toFixed(1)} m²</tspan>
             </text>
           );

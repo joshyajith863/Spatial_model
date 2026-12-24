@@ -222,8 +222,8 @@ def split_blueprint(blueprint_id: str,
         child = _register(part, f"{source['filename']} · {_floor_name(i)}", source.get("path"))
         _stack(building, child, _floor_name(i), height_m, align)
     building.warnings.append(
-        f"Split into {len(parts)} floors in reading order; if the order is wrong, "
-        "change each level's elevation (PATCH /api/buildings/{id}/levels/{index}).")
+        f"The {len(parts)} floors were taken in reading order, the first at the bottom. If that is wrong, "
+        "open one plan per floor instead.")
     return _view(_store(building), full=True)
 
 

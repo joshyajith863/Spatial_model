@@ -42,7 +42,7 @@
     /* Inside the chat app (?embed=1) the page around the viewer has the controls. */
     body.embed { background: #dfe6e3; }
     body.embed #hud, body.embed #help, body.embed #VRButton, body.embed #btnFurnish, body.embed #furnish { display: none !important; }
-    body.embed #legend { background: rgba(255,255,255,.92); border-color: #d3dbd8; color: #13201d; right: 16px; left: auto; top: 16px; bottom: auto; }
+    body.embed #legend { background: rgba(255,255,255,.92); border-color: #d3dbd8; color: #13201d; right: 68px; left: auto; top: 16px; border-radius: 18px; bottom: auto; }
     body.embed #legend .ticks, body.embed #legend .air { color: #5d6b67; }
   </style>
   <!-- Three.js vendored locally (app/static/vendor/three) so a CDN-blocked
@@ -135,7 +135,7 @@
     let shownUpTo = null;     // desktop cutaway: floors above this one hidden (null = all)
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x14161a);
+    scene.background = new THREE.Color(EMBED ? 0xdfe6e3 : 0x14161a);
 
     const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 500);
     const DEFAULT_CAM = new THREE.Vector3(9, 7, 11);
@@ -232,7 +232,10 @@
           elMeta.textContent = `${label || 'Model'}\n${info}`;
         },
         undefined,
-        (e) => { elErr.textContent = `Failed to load model: ${e.message || e}`; }
+        (e) => {
+          elErr.textContent = `Failed to load model: ${e.message || e}`;
+          tellApp({ type: 'spatial-copilot:say', text: 'The 3D model could not be made. The 2D plan still works.' });
+        }
       );
     }
 

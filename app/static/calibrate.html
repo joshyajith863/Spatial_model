@@ -3,84 +3,83 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Spatial Copilot — Calibrate scale</title>
+  <title>Spatial Copilot: calibrate the scale</title>
   <style>
-    :root { color-scheme: dark; }
-    html, body { margin: 0; min-height: 100%; background: #14161a; color: #e7e7e7;
-                 font: 14px/1.45 system-ui, sans-serif; }
-    header { padding: 14px 18px; border-bottom: 1px solid #2a2e36; }
-    header h1 { font-size: 16px; margin: 0; }
-    header p { margin: 4px 0 0; color: #9aa0aa; font-size: 12px; }
-    main { display: flex; gap: 16px; align-items: flex-start; padding: 16px 18px; flex-wrap: wrap; }
-    #panel { flex: 0 0 320px; background: #1b1e24; border: 1px solid #2a2e36; border-radius: 8px;
-             padding: 14px; }
-    #panel label { display: block; font-size: 12px; color: #9aa0aa; margin-top: 12px; }
-    #panel input, #panel select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 7px 8px;
-             border: 1px solid #3a3f4a; border-radius: 6px; background: #23262d; color: #e7e7e7;
-             font: inherit; }
-    #panel .row { display: flex; gap: 8px; margin-top: 8px; }
-    #panel .row input { flex: 1; }
+    html, body { margin: 0; min-height: 100%; background: #dfe6e3; color: #13201d;
+                 font: 14px/1.45 "Archivo", system-ui, sans-serif; }
+    header { padding: 20px 24px 0; }
+    header h1 { font-size: 20px; font-weight: 640; margin: 0; }
+    header p { margin: 4px 0 0; color: #5d6b67; font-size: 13px; }
+    main { display: flex; gap: 20px; align-items: flex-start; padding: 16px 24px 80px; flex-wrap: wrap; }
+    #panel, #hint { background: linear-gradient(180deg, rgba(255,255,255,.72), rgba(248,251,250,.56));
+             -webkit-backdrop-filter: blur(28px) saturate(1.9); backdrop-filter: blur(28px) saturate(1.9);
+             box-shadow: inset 0 1px .5px rgba(255,255,255,.95), 0 0 0 .5px rgba(19,32,29,.1), 0 10px 34px rgba(19,32,29,.12); }
+    #panel { flex: 0 1 320px; border-radius: 26px; padding: 18px; }
+    #panel label { display: block; font-size: 13px; color: #3f4d49; margin-top: 14px; }
+    #panel input, #panel select { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 9px 12px;
+             border: 0; border-radius: 14px; background: rgba(255,255,255,.85); color: inherit; font: inherit;
+             box-shadow: 0 0 0 .5px rgba(19,32,29,.2); }
+    :focus-visible { outline: 2px solid #14594d; outline-offset: 1px; }
+    #panel .row { display: flex; gap: 8px; margin-top: 4px; }
+    #panel .row input { flex: 1; min-width: 0; }
     #panel .row select { flex: 0 0 78px; }
-    button { padding: 8px 10px; border: 1px solid #3a3f4a; border-radius: 6px; background: #23262d;
-             color: #e7e7e7; cursor: pointer; font: inherit; }
-    button:hover:not(:disabled) { background: #2c3038; }
+    button { padding: 9px 16px; border: 0; border-radius: 20px; background: rgba(60,80,74,.13);
+             color: inherit; cursor: pointer; font: inherit; font-weight: 520; }
+    button:hover:not(:disabled) { background: rgba(60,80,74,.2); }
     button:disabled { opacity: .45; cursor: default; }
-    button.primary { width: 100%; margin-top: 12px; background: #1f4f8f; border-color: #2f6fc0; }
-    button.primary:hover:not(:disabled) { background: #245ba3; }
-    #summary { margin-top: 12px; padding: 10px; border: 1px solid #2a2e36; border-radius: 6px;
-               background: #14161a; font-size: 12px; color: #c9ced6; white-space: pre-wrap; }
-    #status { margin-top: 10px; font-size: 12px; color: #9aa0aa; white-space: pre-wrap; }
-    #status.ok { color: #6fd18a; }
-    #status.err { color: #ff6b6b; }
-    #warn { margin-top: 8px; font-size: 12px; color: #e0b341; white-space: pre-wrap; }
-    #stage { position: relative; background: #0f1115; border: 1px solid #2a2e36; border-radius: 8px;
-             padding: 10px; }
+    button.primary { width: 100%; margin-top: 14px; background: #14594d; color: #fff; }
+    button.primary:hover:not(:disabled) { background: #0e463c; }
+    #summary { margin-top: 14px; font-size: 13px; color: #3f4d49; white-space: pre-wrap; }
+    #status { margin-top: 12px; font-size: 13px; color: #3f4d49; white-space: pre-wrap; }
+    #status.ok { color: #1f6e40; }
+    #status.err { color: #a1281b; }
+    #warn { margin-top: 8px; font-size: 12px; color: #7a5200; white-space: pre-wrap; }
+    #stage { position: relative; max-width: 100%; overflow: auto; background: #fff; border-radius: 20px; padding: 10px; }
     canvas { display: block; cursor: crosshair; }
-    #hint { position: absolute; top: 16px; left: 16px; padding: 6px 9px; border-radius: 6px;
-            background: rgba(20,22,26,.85); border: 1px solid #2a2e36; font-size: 12px; color: #9aa0aa; }
-    #links { margin-top: 12px; font-size: 12px; }
-    #links a { color: #6fb3ff; }
-    .steps { margin: 12px 0 0; padding-left: 18px; color: #9aa0aa; font-size: 12px; }
+    #hint:empty { display: none; }
+    #hint { position: absolute; top: 16px; left: 16px; padding: 7px 14px; border-radius: 18px; font-size: 13px; }
+    #links { margin-top: 12px; font-size: 13px; }
+    #links a { color: #14594d; }
+    .steps { margin: 0; padding-left: 18px; font-size: 13px; }
     .steps li { margin: 3px 0; }
+    /* Opened by the app for one plan: that plan is all there is. */
+    body.one .pick, body.one #warn, body.one #links { display: none; }
   </style>
 </head>
 <body>
   <header>
-    <h1>Calibrate scale</h1>
-    <p>Raster plans have no units. Click two ends of a dimension you know, type the real
-       length, and the parsed geometry, 3D mesh and graph are rescaled.</p>
+    <h1>Calibrate the scale</h1>
+    <p>A picture has no units. Give one length you know and every size follows.</p>
   </header>
 
   <main>
     <section id="panel">
-      <label for="bpId">Blueprint id</label>
+      <div class="pick">
+      <label for="bpId">Plan id</label>
       <div class="row">
         <input id="bpId" placeholder="from POST /api/blueprints/upload" />
         <button id="btnLoad">Load</button>
       </div>
 
-      <label for="file">…or upload a raster plan</label>
+      <label for="file">or a picture or PDF of a plan</label>
       <input id="file" type="file" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf" />
       <div class="row">
         <select id="engine">
-          <option value="auto">auto engine</option>
+          <option value="auto">automatic</option>
           <option value="yolo">yolo</option>
           <option value="opencv">opencv</option>
         </select>
-        <button id="btnUpload">Upload &amp; parse</button>
+        <button id="btnUpload">Upload</button>
+      </div>
       </div>
 
-      <div id="summary">No blueprint loaded.</div>
-      <button id="btnLabels" disabled style="width:100%;margin-top:8px">Read room labels
-        <span style="color:#9aa0aa">(~1 min on CPU)</span></button>
-
       <ol class="steps">
-        <li>Click two ends of a wall/dimension on the image.</li>
-        <li>Type the real distance between them.</li>
-        <li>Apply — blue lines are the current parsed walls.</li>
+        <li>Click both ends of a wall or a printed dimension.</li>
+        <li>Type its real length.</li>
+        <li>Apply.</li>
       </ol>
 
-      <label for="distance">Real distance</label>
+      <label for="distance">Real length</label>
       <div class="row">
         <input id="distance" type="number" min="0.05" step="0.01" placeholder="e.g. 3.20" />
         <select id="unit">
@@ -89,12 +88,15 @@
           <option value="0.001">mm</option>
         </select>
       </div>
-      <input id="dimensionText" type="text"
-             placeholder="…or the printed dimension, e.g. 12'-6&quot; or 3500" />
+      <label for="dimensionText">or as printed on the plan</label>
+      <input id="dimensionText" type="text" placeholder="12'-6&quot; or 3500" />
 
-      <button id="btnApply" class="primary" disabled>Apply calibration</button>
+      <button id="btnApply" class="primary" disabled>Apply</button>
 
-      <div id="status">Load a blueprint to begin.</div>
+      <div id="status"></div>
+      <div id="summary"></div>
+      <button id="btnLabels" disabled style="width:100%;margin-top:8px">Read the room names
+        (about a minute)</button>
       <div id="warn"></div>
 
       <div id="links"></div>
@@ -102,7 +104,7 @@
 
     <section id="stage">
       <canvas id="canvas" width="640" height="420"></canvas>
-      <div id="hint">No image loaded.</div>
+      <div id="hint"></div>
     </section>
   </main>
 
@@ -118,22 +120,23 @@
 
     function renderSummary() {
       const p = state.plan;
-      if (!p) { $("summary").textContent = "No blueprint loaded."; return; }
+      if (!p) { $("summary").textContent = ""; return; }
       const area = p.rooms.reduce((sum, r) => sum + r.area_m2, 0);
       const doors = p.openings.filter((o) => o.kind === "door").length;
       const windows = p.openings.length - doors;
-      const ppm = p.pixels_per_meter ? `${p.pixels_per_meter.toFixed(1)} px/m` : "no raster scale";
+      const ppm = p.pixels_per_meter ? `${p.pixels_per_meter.toFixed(1)} pixels per metre` : "no scale";
       const w = (p.bounds[2] - p.bounds[0]).toFixed(2);
       const h = (p.bounds[3] - p.bounds[1]).toFixed(2);
       const named = p.rooms.filter((room) => room.label);
       const labelLine = named.length
-        ? `labels: ${named.slice(0, 6).map((room) => room.label).join(", ")}` +
+        ? `Rooms: ${named.slice(0, 6).map((room) => room.label).join(", ")}` +
           (named.length > 6 ? ` … (+${named.length - 6})` : "")
-        : "labels: none — use “Read room labels”";
+        : "No room names read yet.";
       $("summary").textContent =
-        `${ppm}\n` +
-        `${p.walls.length} walls · ${p.rooms.length} rooms · ${doors} doors · ${windows} windows\n` +
-        `total room area ${area.toFixed(1)} m² · extent ${w} × ${h} m\n` +
+        `Now: ${w} × ${h} m, ${area.toFixed(1)} m² of rooms (${ppm})
+` +
+        `${p.rooms.length} rooms, ${doors} doors, ${windows} windows
+` +
         labelLine;
       $("warn").textContent = (p.warnings || []).slice(-3).join("\n");
     }
@@ -164,7 +167,7 @@
 
       const pts = state.points;
       if (pts.length) {
-        ctx.strokeStyle = "#ffd166";
+        ctx.strokeStyle = "#c2410c";
         ctx.lineWidth = 2;
         if (pts.length === 2) {
           ctx.beginPath();
@@ -175,9 +178,9 @@
         for (const q of pts) {
           ctx.beginPath();
           ctx.arc(q.x * state.scale, q.y * state.scale, 5, 0, Math.PI * 2);
-          ctx.fillStyle = "#ffd166";
+          ctx.fillStyle = "#c2410c";
           ctx.fill();
-          ctx.strokeStyle = "#14161a";
+          ctx.strokeStyle = "#fff";
           ctx.lineWidth = 2;
           ctx.stroke();
         }
@@ -198,7 +201,7 @@
       canvas.style.height = `${canvas.height}px`;
       $("hint").textContent = state.points.length
         ? "Click to start over"
-        : "Click two ends of a known dimension";
+        : "Click both ends of a length you know";
       draw();
     }
 
@@ -246,7 +249,7 @@
         renderSummary();
         updateApply();
         updateLabelButton();
-        setStatus("Loaded. Click two points on the image.", "ok");
+        setStatus("", "ok");
       } catch (err) {
         state.img = null;
         setStatus(String(err.message || err), "err");
@@ -285,8 +288,8 @@
         updateApply();
         updateLabelButton();
         setStatus(
-          `Calibrated to ${state.plan.pixels_per_meter.toFixed(1)} px/m. ` +
-          "Areas and the 3D mesh now use this scale.",
+          `Done. ` +
+          "The sizes and the 3D model now use this scale.",
           "ok",
         );
         addLinks();
@@ -338,7 +341,7 @@
       state.points.push({ x, y });
       if (state.points.length === 2) {
         const [a, b] = state.points;
-        $("hint").textContent = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)} px selected`;
+        $("hint").textContent = `${Math.hypot(b.x - a.x, b.y - a.y).toFixed(1)} pixels. Now type its real length.`;
       } else {
         $("hint").textContent = "Click the other end";
       }
@@ -354,7 +357,7 @@
     $("btnUpload").onclick = async () => {
       const file = $("file").files[0];
       if (!file) { setStatus("Choose an image or PDF first.", "err"); return; }
-      setStatus("Uploading and parsing (YOLO takes ~1–2 s)…");
+      setStatus("Uploading and parsing (a few seconds)…");
       try {
         const form = new FormData();
         form.append("file", file);
@@ -378,7 +381,7 @@
     $("btnLabels").onclick = async () => {
       if (!state.id) return;
       $("btnLabels").disabled = true;
-      setStatus("Reading room labels — PaddleOCR takes about a minute on CPU…");
+      setStatus("Reading the room names. This takes about a minute…");
       try {
         const response = await fetch(`/api/blueprints/${state.id}/labels`, { method: "POST" });
         const body = await response.json();
@@ -400,6 +403,7 @@
 
     const params = new URLSearchParams(location.search);
     const initial = params.get("id");
+    document.body.classList.toggle("one", !!initial);
     if (initial) {
       $("bpId").value = initial;
       loadBlueprint(initial);

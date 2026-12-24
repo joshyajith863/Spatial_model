@@ -1,5 +1,10 @@
 # Spatial Copilot — Raster Floor Plan → 3D + Queryable Graph
 
+> **This is the original plan, kept for the record. Phases 0–9 are completed, and Phase 10 for daylight and
+> ventilation.** The project has since grown past it (chat app, furniture, floors, improvements, building cost):
+> see [`STATUS.md`](STATUS.md) for what works now and what is open.
+> A box left empty below was not done, or was done another way, as noted.
+
 **Goal:** turn a real blueprint (raster image or PDF) into a scaled 3D shell plus a
 queryable Spatial Knowledge Graph, with a human-verification step that makes the
 "deterministic reasoning" claim honest.
@@ -39,12 +44,12 @@ they are rough.
 
 Nothing here has run outside the authoring sandbox — start here.
 
-- [ ] Install requirements locally and start the server.
-- [ ] Run one real DXF through `POST /api/mesh/to-glb` and open the result in `viewer.html`.
-- [ ] Fix whatever breaks (likely: DXF layer names or the `trimesh`/`manifold3d` install).
+- [x] Install requirements locally and start the server.
+- [x] Run one real DXF through `POST /api/mesh/to-glb` and open the result in `viewer.html`.
+- [x] Fix whatever breaks (likely: DXF layer names or the `trimesh`/`manifold3d` install).
       The circular import in `app/api/query.py` is already fixed: `StructuredQuery` moved to
       `app/models.py`, and `pytest` runs the suite in `tests/`.
-- [ ] Push to GitHub on a clean branch; trim the README to match what's actually built.
+- [x] Push to GitHub on a clean branch; trim the README to match what's actually built.
 
 **Done when:** a DXF upload shows a 3D model in the browser.
 
@@ -52,17 +57,17 @@ Nothing here has run outside the authoring sandbox — start here.
 
 ## Phase 1: Raster walls with OpenCV, no ML (3–4 days)
 
-- [ ] **Ingest:** rasterize PDFs at ~200 DPI with PyMuPDF; load PNG/JPG directly.
-- [ ] **Preprocess:** grayscale → adaptive threshold → deskew if needed.
-- [ ] **Isolate walls:** estimate typical wall thickness via distance transform; use
+- [x] **Ingest:** rasterize PDFs at ~200 DPI with PyMuPDF; load PNG/JPG directly.
+- [x] **Preprocess:** grayscale → adaptive threshold → deskew if needed.
+- [x] **Isolate walls:** estimate typical wall thickness via distance transform; use
       morphological opening sized to that thickness to keep thick strokes (walls) and drop
       thin ones (dimension lines, furniture, hatching). Remove text-sized connected components.
-- [ ] **Vectorize:** extract contours → simplify with Shapely `simplify` → snap angles to
+- [x] **Vectorize:** extract contours → simplify with Shapely `simplify` → snap angles to
       0°/90° → merge collinear segments.
-- [ ] **Output:** a `NormalizedFloorplan` in pixel units, fed to the existing mesh/graph builder.
-- [ ] **Test set:** collect 8–10 plans (clean exports, scans, a few messy ones). Keep the
+- [x] **Output:** a `NormalizedFloorplan` in pixel units, fed to the existing mesh/graph builder.
+- [x] (scored on the 748 CubiCasa5K validation plans instead) **Test set:** collect 8–10 plans (clean exports, scans, a few messy ones). Keep the
       same set for the whole project.
-- [ ] **Set up the Evaluation table** (below) now; track it throughout.
+- [x] **Set up the Evaluation table** (below) now; track it throughout.
 
 **Done when:** ≥6 of 10 plans produce a recognizable 3D shell.
 
@@ -87,12 +92,12 @@ Nothing here has run outside the authoring sandbox — start here.
 
 This unblocks queries on real files — right now `rooms` is empty.
 
-- [ ] Close small wall gaps; run Shapely `polygonize` on the wall network to get room
+- [x] Close small wall gaps; run Shapely `polygonize` on the wall network to get room
       faces; discard the outer face.
 - [x] PaddleOCR for room labels; assign each label to its containing polygon via
       point-in-polygon (plus a short-distance rescue for text on the wall line); name unlabeled
       rooms `room_3`, etc. Common Finnish abbreviations expand to English (`OH` → Living Room).
-- [ ] Replace proximity adjacency with **door-gap detection**: a gap in a shared wall = a
+- [x] Replace proximity adjacency with **door-gap detection**: a gap in a shared wall = a
       door = a graph edge (more accurate than the 0.3 m guess).
 - [x] Do the same for DXF via room layers or the same polygonize step: wall ends are extended by
       0.45 m so door gaps close before `polygonize`; cavities/slivers filtered by width.
@@ -119,26 +124,24 @@ This unblocks queries on real files — right now `rooms` is empty.
 This is what makes the "deterministic" claim honest — it moves the trust boundary to a
 point a person has checked.
 
-- [ ] Overlay detected walls/rooms on the original image in a canvas.
+- [x] (calibration page, and the 2D plan) Overlay detected walls/rooms on the original image in a canvas.
 - [x] Let the user rename/delete rooms, flag wrong doors, and re-click the scale — the API side
-      is `PATCH /api/blueprints/{id}` (rooms, `delete_openings`, `exits`) plus `/calibrate`; the
-      canvas editor that calls it is still open.
-- [ ] **Confirm** button locks the graph; queries are only allowed on confirmed graphs.
-- [ ] Log corrections to disk (free training data later).
+      is `PATCH /api/blueprints/{id}` (rooms, `delete_openings`, `exits`) plus `/calibrate`; the chat and the 2D plan use it.
+- [ ] **Confirm** button locks the graph; queries are only allowed on confirmed graphs. _Dropped: the chat answers at once and any part can be corrected; only `POST /api/query/` still needs `/confirm`._
+- [ ] Log corrections to disk (free training data later). _Kept with the plan in memory only._
 
 ---
 
 ## Phase 6: Query layer upgrade (3–4 days)
 
-- [ ] Wire Ollama with a small instruct model as the translator; keep the rule-based parser
+- [x] Wire Ollama with a small instruct model as the translator; keep the rule-based parser
       as a fallback when the model fails or is offline.
-- [ ] Fuzzy-match room names with `rapidfuzz` ("the kitchen", "kitchen", "Kitchenette").
+- [x] (with `difflib`, no extra package) Fuzzy-match room names with `rapidfuzz` ("the kitchen", "kitchen", "Kitchenette").
 - [x] Tag exits explicitly (user marks them during verification) instead of treating leaf
       rooms as exits; `PATCH /api/blueprints/{id}` sets `exits`.
 - [x] Draw the returned path on a 2D HUD over the plan — the payload is
-      `GET /api/blueprints/{id}/hud` (last query's room path + room polygons/centroids); the
-      canvas that renders it is still open.
-- [ ] Optional: speech-to-text via the browser Web Speech API (a few lines on top).
+      `GET /api/blueprints/{id}/hud` (last query's room path + room polygons/centroids); the chat and the 2D plan use it.
+- [x] (and Whisper on the server) Optional: speech-to-text via the browser Web Speech API (a few lines on top).
 
 **Done when:** a typed or spoken question highlights the correct route on screen.
 
@@ -154,11 +157,11 @@ Only if Phases 1 and 4 aren't accurate enough on the test set.
       `floor/wall/door/window` taxonomy (`--taxonomy segmenter`, default) or keeps the
       raw 8 (`--taxonomy source`), writes `images/` + `labels/` + `data.yaml`. Verified
       on a `--split valid --limit 6` smoke run.
-- [ ] **Fine-tune YOLO11n-seg / YOLOv8n-seg** — script built
+- [x] (39 epochs; mean mask IoU 0.728) **Fine-tune YOLO11n-seg / YOLOv8n-seg** — script built
       (`scripts/train_yolo.py`, `yolo11n-seg.pt` default; *not YOLOv10*, which has no
       segmentation variant in Ultralytics). `--dry-run` validates config; CPU-only box so
       a real run is `--epochs` small + `--limit` slice first. **Not yet run.**
-- [ ] **Evaluate vs. the existing segmenter, keep the better one per element type**
+- [x] (YOLO won: walls 0.586 against 0.430) **Evaluate vs. the existing segmenter, keep the better one per element type**
       (`scripts/eval_yolo.py`). Harness verified: per-class IoU + winner table, runs both
       the UNet (`app/cv/segmenter.py`) and a YOLO checkpoint on the same val images.
       Needs a trained YOLO `best.pt` to produce a real comparison (blocked on the step
@@ -166,7 +169,7 @@ Only if Phases 1 and 4 aren't accurate enough on the test set.
 
 ---
 
-## Phase 8: WebXR (4–5 days) — *3D pipeline built; HTTPS + Three.js vendoring open*
+## Phase 8: WebXR (4–5 days) — completed
 
 - [x] **Mesh builder** (`app/mesh/builder.py`): `NormalizedFloorplan` → extruded walls +
       room floor slabs → GLB (trimesh + shapely). Handles the y-flip in one place, centres
@@ -176,10 +179,10 @@ Only if Phases 1 and 4 aren't accurate enough on the test set.
       blueprint or `sample=true`) and `GET /api/mesh/sample/glb`. Verified end-to-end.
 - [x] **Viewer** (`app/static/viewer.html`): Three.js orbit + zoom for desktop, **Enter VR**
       with tap-to-teleport in a headset, model auto-framed, mesh/warning readout.
-- [ ] **HTTPS** — set up `mkcert` (or a tunnel) **in week 1**, not on demo day. `navigator.xr`
+- [x] (`main.py serve --certfile --keyfile`) **HTTPS** — set up `mkcert` (or a tunnel) **in week 1**, not on demo day. `navigator.xr`
       is undefined on insecure origins, so a phone on `http://192.168.x.x` silently falls
       back to desktop-only. See the *Running on your local network* section of the README.
-- [ ] **Vendor Three.js** — the viewer pulls from the jsDelivr CDN; if the demo network
+- [x] (`app/static/vendor/three/`) **Vendor Three.js** — the viewer pulls from the jsDelivr CDN; if the demo network
       blocks CDNs, download the four modules into `app/static/vendor/three/` and repoint the
       import map.
 
@@ -196,7 +199,7 @@ and teleports.
       quoted**: the endpoint returns graph hops + a straight-line centroid proxy and states the
       width threshold as the caller's assumption in `basis`. Cite the local code yourself before
       presenting it as compliance.
-- [ ] Leave energy, daylight, and HVAC as stated roadmap items.
+- [x] Leave energy, daylight, and HVAC as stated roadmap items. (Daylight and ventilation were built later.)
 
 ---
 
@@ -207,7 +210,10 @@ Given a plan, a lat/lon, and a north angle, report where the house gains unwante
 it wastes daylight, and where ventilation is weak, then rank fixes that cut cooling and
 lighting energy. **Every number comes from deterministic code; the LLM only explains them.**
 
-> **Shipped (minimal):** `POST /api/site/report` (latitude + north offset only) computes
+> **Completed since:** daylight per room (formulas or Radiance), ventilation, several floors, climate and north angle
+> (`app/analysis/environment.py`, *Light & air* in the README). Not built: hourly sun paths, shading, energy, weather files.
+>
+> **First version:** `POST /api/site/report` (latitude + north offset only) computes
 > window orientation per façade, window-to-floor ratio per room, summer-noon sun height, and a
 > cross-ventilation spread check, with every rule of thumb listed in `basis`. Still not built:
 > longitude/hourly sun paths, energy and shading models, construction presets, ranked fixes.
@@ -238,7 +244,7 @@ appears without a range and a stated basis.
 - [ ] **Report + LLM explanation:** ranked findings, each with its number, an impact
       **range**, and the assumption it rests on. LLM explanation restricted to the report's
       figures.
-- [ ] **Stretch (Tier 3):** validate against EnergyPlus or Radiance on 2–3 houses and report
+- [ ] _(Radiance is used as an engine; no comparison report was made)_ **Stretch (Tier 3):** validate against EnergyPlus or Radiance on 2–3 houses and report
       the gap between estimates and simulation.
 
 **Excluded:** certified compliance, guaranteed rupee/dollar savings, HVAC sizing, and anything

@@ -3,12 +3,14 @@ import * as api from "./api.js";
 import Chat from "./Chat.jsx";
 import { lightOptions, understand } from "./commands.js";
 import { CostView } from "./Cost.jsx";
+import Icon from "./icons.jsx";
 import PlanView from "./PlanView.jsx";
 import Shelf from "./Shelf.jsx";
 import Suggest, { gather } from "./Suggest.jsx";
 import { Details, LightView } from "./Views.jsx";
 import { createListener, speak, stopSpeaking, voiceStatus } from "./voice.js";
 
+const FULL = document.fullscreenEnabled;
 const PLAN_FILES = ".dxf,.ifc,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
 const PRODUCT_FILES = ".glb,.png,.jpg,.jpeg,.webp";
 const ACCEPT = { any: `${PLAN_FILES},.glb,.json`, plan: PLAN_FILES, floor: PLAN_FILES.replace(".ifc,", ""),
@@ -29,6 +31,7 @@ const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const list = (parts) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
 
 export default function App() {
+  const [full, setFull] = useState(false);
   const [plan, setPlan] = useState(null);          // { id, filename, floorplan }: the floor being worked on
   const [building, setBuilding] = useState(null);  // several floors: { id, name, levels }
   const [level, setLevel] = useState(0);
@@ -261,6 +264,7 @@ export default function App() {
       if (answer.here) setHere(answer.here);
       if (answer.changed) await refresh();
       show(answer.actions);
+      if (answer.intent === "unknown" && answer.reply.startsWith("Sorry, I didn't get that")) return { text: "I didn't get that. Try other words, or pick a command.", buttons: [{ label: "Show the commands", say: "Commands" }] };
       return answer.intent === "cost" ? priced(answer) : answer.reply;
     }, loud);
   }
@@ -309,7 +313,14 @@ export default function App() {
   };
   const oneFloor = { text: "This plan has one floor.", buttons: [{ say: "Add a floor above" }] };
 
+  async function fullScreen(on = !full) {
+    if (!FULL) throw new Error("This browser has no full screen for pages. On an iPhone, add the page to the home screen instead.");
+    if (on === !!document.fullscreenElement) return;
+    await (on ? document.documentElement.requestFullscreen({ navigationUI: "hide" }) : document.exitFullscreen());
+  }
   const DO = {
+    fullOn: async () => { await fullScreen(true); return "Full screen. Press Esc to leave."; },
+    fullOff: async () => { await fullScreen(false); return "Back to the window."; },
     menu: () => { setMenuOpen(true); return "Pick one, or say it in your own words."; },
     pickPlan: ask("plan", "Choose a DXF, an image, a PDF or an IFC file. You can also drop it on the plan."),
     pickFloor: ask("floor", "Choose the plan of the floor above. Its stairs are lined up with this one."),
@@ -331,7 +342,9 @@ export default function App() {
       await changed(r.floorplan);
       setQuiet(false);
       return {
-        text: `${r.source === "llm" ? "The language model" : "By simple rules, I"} named ${count(r.applied, "room")}; ${r.suggestions ? `${count(r.suggestions, "suggestion")} to decide on, at the top left` : "nothing else to check"}. ${r.notes.join(" ")}`,
+        text: [r.applied > 0 && `Named ${count(r.applied, "room")} ${r.source === "llm" ? "with the language model" : "by simple rules"}.`,
+          r.suggestions > 0 && `${count(r.suggestions, "suggestion")} to decide on, at the top left.`,
+          !r.applied && !r.suggestions && "Nothing to fix.", ...r.notes].filter(Boolean).join(" "),
         buttons: r.applied ? [{ say: "Undo" }] : [],
       };
     },
@@ -480,6 +493,11 @@ export default function App() {
     return () => window.removeEventListener("message", onMessage);
   });
 
+  useEffect(() => {      // Esc and the browser's own keys change it too
+    const seen = () => setFull(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", seen);
+    return () => document.removeEventListener("fullscreenchange", seen);
+  }, []);
   useEffect(() => {
     voiceStatus().then((s) => {
       listener.current = createListener(s.engine, (heard) => setMic((m) => ({ ...m, heard })));
@@ -603,6 +621,10 @@ export default function App() {
                        onAccept={(s) => run(() => accept(s))} onDecline={(s) => run(async () => decline(s))} />
             )}
           </div>
+        )}
+        {FULL && (
+          <button type="button" className="full" aria-label={full ? "Leave full screen" : "Full screen"} title={full ? "Leave full screen (Esc)" : "Full screen"}
+                  onClick={() => fullScreen().catch((e) => say({ text: e.message, bad: true }))}><Icon name={full ? "unfull" : "full"} size={18} /></button>
         )}
         {plan && picked && view === "3d" && !shelfOpen && <p className="picked">{picked.name}</p>}
         {plan && !calibrating && (

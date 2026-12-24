@@ -78,9 +78,7 @@ The single intermediate representation every parser converges to.
 ## System
 
 ### `GET /`
-Redirects to the 3D/WebXR viewer (`/static/viewer.html`). The API docs remain at `/docs`.
-
-- **200** → HTML redirect (307) to the viewer.
+Redirects (307) to the app, `/static/ui/index.html`. The API docs are at `/docs`.
 
 ### `GET /health`
 Liveness check.
@@ -121,6 +119,13 @@ Upload a blueprint file, parse it into a `NormalizedFloorplan`, and store it as 
 
 `engine=auto` falls back to OpenCV (and logs why) if the model raises on an unusual drawing;
 `engine=yolo` surfaces the error instead.
+
+### `POST /api/blueprints/example`
+A small made-up house (six rooms), stored like an upload. No body. **Output (200):** `BlueprintSummary`.
+
+### `GET /api/blueprints/{blueprint_id}/suggestions`
+Small improvements worked out from the plan: `{ "suggestions": [{ "id", "title", "why", "change", "rooms", ... }] }`.
+`POST .../suggestions/apply` with `{"id": "..."}` makes one; `/undo` takes it back.
 
 ### `GET /api/blueprints/{blueprint_id}`
 Fetch the current state/summary of a stored blueprint.
@@ -303,7 +308,7 @@ Assumptions the geometry cannot make: room types, and doubtful detections.
 
 ### `GET /api/llm/status`
 `{"enabled", "model", "url", "reachable", "model_available", "models", "last_error"}`. Configure
-the LLM with `USE_LLM=1`, `OLLAMA_MODEL` (e.g. `qwen3:4b`; unset picks a pulled model),
+the LLM with `USE_LLM=1`, `OLLAMA_MODEL` (e.g. `qwen3.5:4b`; unset picks a pulled model),
 `OLLAMA_URL` / `OLLAMA_HOST`, `OLLAMA_TIMEOUT` (300), `OLLAMA_NUM_CTX` (4096), `OLLAMA_THINK` (0)
 and `OLLAMA_KEEP_ALIVE` (30m). Corrections and queries try rules first and use the model only
 for what the rules cannot read.
@@ -458,9 +463,8 @@ Accept a natural-language (or transcribed voice) command, translate it into one 
   - **422** — the text didn't match any query template, the named room is unknown/ambiguous,
     or there is no path between the two rooms.
   - **404** — no graph stored for that `blueprint_id` (blueprint not confirmed yet).
-- **Status:** **Implemented.** The default translator is rule-based (`app/voice/rule_based_translator.py`);
-  set `USE_LLM=1` with a running Ollama to classify intents with a local model instead — the
-  rule parser remains the fallback, and neither ever computes geometry.
+- **Status:** the app uses `/api/voice/{id}/ask`, which understands far more; this one is kept for scripts.
+  Rules first, a running Ollama for the rest; neither ever computes geometry.
 
 ---
 
@@ -491,9 +495,13 @@ intents. Numbers come from the plan and the room graph. Works before `/confirm` 
   }
   ```
   `intent` ∈ `go_to, find_path, check_egress, compute_area, total_area, where_am_i, where_is,
-  room_info, list_rooms, count_rooms, describe_plan, roof, view, correction, undo, help, unknown`.
+  room_info, list_rooms, count_rooms, describe_plan, roof, view, scenery, doors, furnish, cost, improve, daylight,
+  ventilation, dark_rooms, correction, undo, help, unknown`.
   Action types: `teleport {room, point}`, `route {rooms, points, distance_m, exit?}`,
-  `highlight {rooms}`, `roof {on}`, `view {mode: top|reset}`, `reload` (the plan changed).
+  `highlight {rooms}`, `roof {on}`, `view {mode: top|reset}`, `furnish {picked, look}` (furniture changed),
+  `catalogue {group}` (show the furniture bar), `reload` (the plan changed).
+  The body may carry `picked`, the id of the selected piece of furniture: "it" means that one.
+  With `intent: "cost"`, `result` is the estimate described under *Cost*.
   A sentence the assistant cannot use still answers 200, with `intent: "unknown"` and a hint.
   Route lengths go room centre → door → room centre: an estimate, not a measured walk.
 - **Errors:** 404 unknown blueprint, 409 no parsed plan, 422 empty text.
@@ -612,23 +620,45 @@ Points are in the floor's building coordinates; subtract `offset` for the bluepr
 plan. `GET /api/environment/status` tells whether Radiance is installed. The last report
 is kept per blueprint, and the voice assistant answers light and air questions from it.
 
+## Furniture (`/api/design`)
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/design/catalogue?text=&group=&limit=` | rated pieces, best first: `{source, rated, groups, products: [{id, name, group, rating, ratings, photo, ...}]}` |
+| `POST` | `/api/design/catalogue/{item_id}/add` | downloads its 3D model once and puts it in the library; **502** without internet |
+| `GET` `POST` | `/api/design/products` | list; add from a photo or `.glb` (multipart `file`, optional `name`, `kind`, `shape`, `width_m`, `depth_m`, `height_m`) |
+| `POST` | `/api/design/products/from-link` | `{url}`: what a product page publishes for sharing |
+| `PATCH` `DELETE` | `/api/design/products/{id}` | change or delete one of your own |
+| `GET` | `/api/design/products/{id}/file` | the photo or model |
+| `GET` `PUT` | `/api/design/blueprint/{id}` | what is placed in a plan: `{design: {items, surfaces}, ...}` with warnings |
+| `POST` | `/api/design/blueprint/{id}/add` | `{product` or `catalogue, room?, target?}`: place a piece in a room, or a material on `floor`, `wall` or `roof` |
+| `POST` | `/api/design/blueprint/{id}/place` | a free spot for a piece, without placing it |
+
+## Cost (`/api/cost`)
+
+Kerala only. `{id}` is a blueprint; when it belongs to a building, every floor counts.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/cost/{id}` | the estimate |
+| `PUT` | `/api/cost/{id}` | settings, all optional: `{finish: basic\|standard\|premium, district: "EKM", wall: block\|laterite\|brick\|aac, rate, labour_rate, labour_total, transport, prices: {cement: 400}}` |
+| `POST` | `/api/cost/{id}/here` | `{lat, lon}` → the district of the nearest town; the position is not stored |
+| `GET` | `/api/cost/rates` | every figure with its source and date |
+| `POST` | `/api/cost/rates/update` | reads the sources again |
+
+Rates are rupees per square foot, except `prices` (per unit) and `labour_total` and `transport` (for the job). The estimate
+carries `total`, `low`, `high`, `per_sqft`, `area_sqft`, `floors`, `place`, `labour {cost, trades}`,
+`materials {cost, items}`, `other`, `transport`, `warnings`, and `vary`: *Charges for labour and transportation may vary.*
+
 ## Static assets (`/static`)
 
 Mounted from `app/static/`. Notable paths:
 
+- `/static/ui/index.html` — the app (built from `frontend/`).
+- `/static/calibrate.html?id=<blueprint>` — two clicks to set the scale.
 - `/static/viewer.html` — the Three.js / WebXR viewer (orbit on desktop, tap-to-teleport in VR). Accepts query params:
   - `?src=<glb-url>` — load a specific GLB (e.g. the `url` from `POST /api/mesh/to-glb`).
   - `?name=<label>` — display label for the loaded model.
   - No params → loads the sample via `/api/mesh/sample/glb`.
 - `/static/glb/<id>.glb` — generated meshes written by `POST /api/mesh/to-glb`. Regenerated on demand; gitignored.
 - `/static/swagger-ui/…` — vendored Swagger UI assets for `/docs`.
-
----
-
-## Planned endpoints (roadmap)
-
-These are **not implemented yet**; they document the intended contract so clients can be written against them. Tracked in `WORKPLAN.md`.
-
-| Phase | Method & path | Purpose | Likely input → output |
-|---|---|---|---|
-| 4 | `GET /api/blueprints/{id}/openings` | Door/window openings detected from gaps and symbols. | — → `Opening[]` |

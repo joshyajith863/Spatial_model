@@ -140,7 +140,20 @@ def _items(design: Design, text: str, picked: str | None, used: dict[str, Produc
 def _room(ctx, text: str | None, fallback: bool = True) -> str | None:
     fp = ctx.fp
     if text and not re.fullmatch(r"here|this room|the room", text.strip()):
-        return resolve_room(fp, text)
+        try:
+            return resolve_room(fp, text)
+        except EditError:
+            # "The bedroom" in a house with several: the emptiest, then the largest.
+            named = re.sub(r"^(?:the|a|an|my)\s+|s$", "", text.strip().lower())
+            alike = [r for r in fp.rooms if r.label and named and named in r.label.lower()]
+            if len(alike) < 2:
+                raise
+            if ctx.here in {r.id for r in alike}:
+                return ctx.here
+            held = ctx.placed or []
+            shapes = layout.room_shapes(fp)
+            count = {r.id: sum(shapes[r.id].contains(layout.Point(i.x, i.y)) for i in held) if r.id in shapes else 99 for r in alike}
+            return min(alike, key=lambda r: (count[r.id], -r.area_m2)).id
     if ctx.here:
         return ctx.here
     if fallback and fp.rooms:
@@ -152,7 +165,9 @@ def _room(ctx, text: str | None, fallback: bool = True) -> str | None:
 def _say(ctx, room_id: str) -> str:
     from app.voice.assistant import _spoken
 
-    return _spoken(ctx.fp, room_id)
+    label = next((r.label for r in ctx.fp.rooms if r.id == room_id), None)
+    twins = label and sum(r.label == label for r in ctx.fp.rooms) > 1
+    return _spoken(ctx.fp, room_id) + (f" ({room_id.replace('_', ' ')})" if twins else "")
 
 
 def _warn(ctx, design: Design, ids: list[str]) -> str:
@@ -254,6 +269,7 @@ def read(text: str, ctx, bp: dict, picked: str | None = None) -> Done | None:
 def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C901 - one branch a command
     design = current(bp).model_copy(deep=True)
     used = _used(design)
+    ctx.placed = design.items
 
     if LIST.match(t):
         names = [used[i.product].name for i in design.items if i.product in used]

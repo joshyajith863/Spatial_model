@@ -8,6 +8,8 @@ const PATHS = {
   right: "M10 6l6 6-6 6",
   up: "M6 14l6-6 6 6",
   down: "M6 10l6 6 6-6",
+  full: "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5",
+  unfull: "M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5",
   sofa: "M5 11V8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3M3 12.5a1.5 1.5 0 0 1 3 0V14h12v-1.5a1.5 1.5 0 0 1 3 0V18H3v-5.5ZM5 18v1.5M19 18v1.5",
 };
 

@@ -145,6 +145,9 @@ export const COMMANDS = [
     match: /^(?:shift|move|slide)(?: this| the)? (?:floor|storey|level) (?<dir>left|right|up|down) (?<n>\d+(?:\.\d+)?) ?(?<u>cm|m)$/ },
 
   // --- Chat
+  { group: "Look", say: "Full screen", act: "fullOn",
+    match: /^(?:(?:go |make it |switch to |enter |open )?(?:in )?full ?-?screen(?: mode| on)?|maximi[sz]e)$/ },
+  { group: "Look", say: "Leave full screen", act: "fullOff", match: /^(?:(?:leave|exit|close|quit|stop) full ?-?screen(?: mode)?|full ?-?screen off)$/ },
   { group: "Chat", say: "Read replies aloud", act: "speakOn", match: /^(?:read|speak|say)(?: the| your)? (?:replies|answers)(?: aloud| out loud)?$/ },
   { group: "Chat", say: "Stop reading aloud", act: "speakOff", match: /^(?:stop (?:reading|speaking|talking)(?: aloud)?|be quiet|mute)$/ },
   { group: "Chat", say: "Status", hint: "language model, voice, light engine", act: "status", match: /^(?:status|is the (?:llm|ai|model) on)$/ },

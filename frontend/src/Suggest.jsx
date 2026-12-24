@@ -1,5 +1,6 @@
 // Suggestions for the plan, one at a time, at the top left: accept, decline, or look first.
 import Icon from "./icons.jsx";
+import { plain } from "./words.js";
 
 // Improvements (worked out from the plan) and the review's doubts (language model or rules) in one list.
 export function gather(ideas, floorplan, declined) {
@@ -23,9 +24,9 @@ export default function Suggest({ list, busy, onAccept, onDecline, onShow, onClo
     <section key={s.key} className="suggest" aria-label="Suggestion">
       <button type="button" className="suggest-close" aria-label="Hide suggestions" title="Hide suggestions" onClick={onClose}><Icon name="close" size={16} /></button>
       {list.length > 1 && <small>{list.length} suggestions</small>}
-      <h2>{s.title}</h2>
-      {s.why && <p>{s.why}</p>}
-      {s.change && <p>{s.change}</p>}
+      <h2>{plain(s.title)}</h2>
+      {s.why && <p>{plain(s.why)}</p>}
+      {s.change && <p>{plain(s.change)}</p>}
       <div className="buttons">
         <button type="button" className="yes" disabled={busy} onClick={() => onAccept(s)}>Accept</button>
         <button type="button" disabled={busy} onClick={() => onDecline(s)}>Decline</button>

@@ -21,7 +21,7 @@ test("other ways to say it", () => {
     "accept 3": "accept", "accept it": "accept", "decline": "decline", "accept all": "acceptAll", "show me the suggestion": "showIdea",
     "analyse the daylight for a hot dry climate": "light", "ground floor": "floor", "floor 2": "floor",
     "https://shop.example/sofa": "link", "what can you do?": "menu", "download the model": "download",
-    "use yolo": "engine", "gps": "gps", "use gps": "gps", "show the cost breakdown": "costTable", "VR": "vr", "hide the light map": "lightMap",
+    "use yolo": "engine", "fullscreen": "fullOn", "go full screen": "fullOn", "exit fullscreen": "fullOff", "gps": "gps", "use gps": "gps", "show the cost breakdown": "costTable", "VR": "vr", "hide the light map": "lightMap",
     // these belong to the server
     "take me to the kitchen": "server", "move the sofa to the bedroom": "server", "how big is the plan": "server",
     "put a floor lamp in the hall": "server", "show me sofas": "server", "undo": "server", "estimate": "server", "estimate the cost of the building": "server", "transport is 20000": "server", "premium finish": "server", "update the rates": "server",

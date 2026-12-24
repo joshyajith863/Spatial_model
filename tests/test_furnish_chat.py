@@ -166,3 +166,30 @@ def test_a_window_without_a_wall_number_goes_right_through_a_thick_wall():
     assert wall_depth_at(fp, window, 0.15) >= 0.45
     window.start.y = window.end.y = 0.1       # drawn off-centre
     assert wall_depth_at(fp, window, 0.15) >= 0.45 + 0.2 - 1e-6
+
+
+def test_a_slanted_door_that_pokes_past_a_crossing_wall_still_builds():
+    """Trimming it at the crossing wall used to leave a sliver on the far side, and the 3D model failed."""
+    from app.mesh.builder import MeshOptions, _opening_cuts, build_glb
+    from app.models import NormalizedFloorplan
+
+    def p(x, y):
+        return {"x": x, "y": y}
+    fp = NormalizedFloorplan(
+        source_format="dxf", bounds=(0, -8, 8, 0), rooms=[],
+        walls=[{"start": p(0, -6.026), "end": p(0.417, -6.026), "thickness_m": 0.15},
+               {"start": p(0.417, -13.664), "end": p(0.417, -6.026), "thickness_m": 0.15},
+               {"start": p(0.417, -6.188), "end": p(1.483, -6.188), "thickness_m": 0.124}],
+        openings=[{"kind": "door", "start": p(0.417, -6.026), "end": p(1.131, -6.126), "width_m": 0.72, "wall_index": 0}])
+    cuts = _opening_cuts(fp, MeshOptions())
+    assert [c[2].geom_type for c in cuts] == ["Polygon"]
+    assert build_glb(fp).glb[:4] == b"glTF"
+
+
+def test_the_bedroom_in_a_house_with_two(plan):
+    """No quarrel about which: the empty one, and the answer says so."""
+    ask(plan, "room 5 is a bedroom")
+    assert "(room 3)" in ask(plan, "put a bed in the bedroom")["reply"]       # the larger
+    assert "(room 5)" in ask(plan, "put a bed in the bedroom")["reply"]       # the empty one
+    assert "(room 3)" in ask(plan, "put a chair in room 3")["reply"]
+    assert "garage" in ask(plan, "put a chair in the garage")["reply"] and len(items(plan)) == 3
