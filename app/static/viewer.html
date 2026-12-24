@@ -846,7 +846,7 @@
         const sky = new THREE.Scene();
         const geo = new THREE.SphereGeometry(50, 48, 24), pos = geo.attributes.position, col = [];
         const toSun = new THREE.Vector3(0.55, 0.85, 0.35).normalize(), v = new THREE.Vector3(), c = new THREE.Color();
-        const zenith = new THREE.Color(0x5b8dd0), horizon = new THREE.Color(0xeee9df), ground = new THREE.Color(0x8a7a5e);  // warm bounce from below
+        const zenith = new THREE.Color(0x5b8dd0), horizon = new THREE.Color(0xeee9df), ground = new THREE.Color(0xa89c88);  // warm bounce from below
         for (let i = 0; i < pos.count; i++) {
           v.fromBufferAttribute(pos, i).normalize();
           if (v.y >= 0) c.copy(horizon).lerp(zenith, Math.pow(v.y, 0.6));
@@ -924,10 +924,11 @@
       renderer.shadowMap.enabled = hq;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.toneMapping = hq ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
-      renderer.toneMappingExposure = hq ? 0.85 : 1.0;
+      const indoors = presenting();   // under a roof: eyes adapt, lamps are on
+      renderer.toneMappingExposure = hq ? (indoors ? 1.15 : 0.85) : 1.0;
       scene.environment = hq ? environmentMap() : null;
-      hemi.intensity = hq ? 0.45 : 0.9;
-      sun.intensity = hq ? 2.2 : 1.4;
+      hemi.intensity = hq ? (indoors ? 0.8 : 0.45) : 0.9;
+      sun.intensity = hq ? (indoors ? 3.2 : 2.2) : 1.4;
       sun.castShadow = hq;
       sun.shadow.mapSize.set(hq ? 4096 : 1024, hq ? 4096 : 1024);
       sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.03;
@@ -939,7 +940,7 @@
         const glass = /(^|_)glass$/.test(o.name || o.parent?.name || '');
         if (glass) { o.material = glassMaterial(hq); o.castShadow = false; o.receiveShadow = false; return; }
         if (/handle$/.test(o.name || '')) o.material = handleMaterial(hq);
-        o.castShadow = hq && o.visible; o.receiveShadow = hq;
+        o.castShadow = hq; o.receiveShadow = hq;   // a hidden roof casts nothing; a shown one shades the rooms
       });
       outdoors.traverse((o) => {
         if (!o.isMesh) return;
@@ -967,7 +968,7 @@
     function draw() {
       // Post-processing does not run inside a WebXR session; shadows,
       // reflections and glass still do.
-      if (highQuality() && !renderer.xr.isPresenting && !NO_POST) postProcessing().render();
+      if (highQuality() && !presenting() && !NO_POST) postProcessing().render();
       else renderer.render(scene, camera);
     }
 
@@ -1062,7 +1063,6 @@
       const ceiling = model && model.getObjectByName('ceiling');
       if (ceiling) {
         ceiling.visible = presenting() && !cutaway();
-        ceiling.traverse(o => { if (o.isMesh) o.castShadow = false; });
       }
       if (!roofNodes.pitched && !roofNodes.flat) return;
       if (!roofNodes[roofStyle]) roofStyle = roofNodes.pitched ? 'pitched' : 'flat';
@@ -1650,6 +1650,7 @@
           camera.rotation.set(THREE.MathUtils.degToRad(pitch), THREE.MathUtils.degToRad(yaw), 0, 'YXZ');
           applyRoof();
           applySurroundings();
+          applyQuality();
           if (roomId) teleportTo(roomId);
           const ray = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 3, 6),
             new THREE.MeshBasicMaterial({ color: 0x4fd1c5 }));
@@ -1674,6 +1675,7 @@
         },
         quality: () => ({ high: highQuality(), gpu: GPU }),
         doors: (open) => { if (open !== undefined) setAllDoors(open); return doorLeaves.length; },
+        doorsOpen: () => doorLeaves.filter((d) => Math.abs(d.angle) > 1).length,
         // Stand in front of door k at eye height (for screenshots).
         doorView(k = 0, back = 2.2, side = 1) {
           const d = doorLeaves[k]; if (!d) return null;

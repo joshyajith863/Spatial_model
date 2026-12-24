@@ -21,6 +21,7 @@ from app.cv.pipeline import read_text
 from app.cv.raster import load_raster, parse_raster
 from app.cv.scale import pixels_per_meter_from_points, rescale_floorplan
 from app.cv.yolo_floorplan import parse_raster_yolo, yolo_available
+from app.analysis import improve
 from app.edits import EditError, apply_ops, describe_op, parse_ops
 from app.llm import client as llm
 from app.llm.corrections import interpret
@@ -682,6 +683,32 @@ def undo_blueprint(blueprint_id: str):
         floorplan=bp["floorplan"], understood=["undo"], changes=["reverted the last change"],
         notes=[], interpreted_by="structured", applied=True, can_undo=bool(history),
     )
+
+
+class ApplySuggestion(BaseModel):
+    id: str                 # a suggestion's `id` from GET /{id}/suggestions
+
+
+@router.get("/{blueprint_id}/suggestions")
+def plan_suggestions(blueprint_id: str):
+    """Small improvements that leave the walls alone: swap two rooms' uses,
+    add a window or a door, move a door (see app/analysis/improve.py)."""
+    bp = BLUEPRINTS.get(blueprint_id)
+    if bp is None or bp.get("floorplan") is None:
+        raise HTTPException(status_code=404, detail="Blueprint not found.")
+    return improve.report(bp["floorplan"])
+
+
+@router.post("/{blueprint_id}/suggestions/apply", response_model=CorrectionResponse)
+def apply_suggestion(blueprint_id: str, body: ApplySuggestion):
+    """Apply one suggestion; POST /{id}/undo reverts it. Suggestions are worked
+    out again from the plan as it is now, so a stale one cannot be applied."""
+    bp, floorplan = _draft(blueprint_id)
+    chosen = next((s for s in improve.suggest(floorplan) if s.id == body.id), None)
+    if chosen is None:
+        raise HTTPException(status_code=409, detail="That suggestion no longer fits the plan; refresh the list.")
+    return _apply_and_record(blueprint_id, bp, floorplan, parse_ops(chosen.ops),
+                             f"improvement: {chosen.title}", "structured", [])
 
 
 class ReviewRequest(BaseModel):

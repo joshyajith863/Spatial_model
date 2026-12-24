@@ -283,6 +283,27 @@ glass**.
   the hinge, so other tools can animate it too. `MeshOptions(include_doors=False,
   include_glass=False)` leaves them out.
 
+## Suggested improvements
+
+**Improve the plan** in the app (or say *how can I improve this plan*) lists small changes that
+leave every wall where it is. *Show on plan* marks the rooms and the new opening; *Apply* makes
+the change in 2D and 3D, and *Undo* takes it back.
+
+- **Swap two rooms.** Every pair of named rooms of similar size (up to 1.6 times) is tried and
+  the plan scored before and after: windows in living spaces, room sizes, the walk from bedrooms
+  to a bathroom, the kitchen beside the living room, bedrooms next to a garage, and so on. Moving
+  a kitchen or bathroom counts against the swap, because pipes move too. Only clear gains are
+  offered, with any trade-off written out. Halls, garages, saunas and boiler rooms stay put.
+- **Add a window** to a living space that has none, or in a side wall so air can cross the room.
+- **Add a door** to a room without one, or to a bedroom reached only through another private room.
+- **Move a door** when a WC opens onto the kitchen or living room and a hall is next to it.
+
+Name the rooms first (*Correct it*, OCR or the AI review): most rules need to know what a room is.
+These are rules of thumb, not a building-code or structural check.
+
+API: `GET /api/blueprints/{id}/suggestions`, `POST .../suggestions/apply` with `{"id": "..."}`.
+The rules live in `app/analysis/improve.py`.
+
 ## Floors and buildings
 
 A house with several floors is a **building**: one plan per floor, stacked.

@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  acceptAssumptions, addLevel, assistant, assistantAudio, buildingGlbUrl, buildingStatus, correct,
+  acceptAssumptions, addLevel, applySuggestion, assistant, assistantAudio, buildingGlbUrl, buildingStatus, correct,
   createBuilding, editLevel, environment, getFloorplan, glbUrl, llmStatus, review, splitBlueprint,
-  undo, uploadBlueprint, uploadIfc,
+  suggestions, undo, uploadBlueprint, uploadIfc,
 } from "./api.js";
 import { LEGEND_GRADIENT, STATUS_CLASS } from "./daylight.js";
 import PlanView from "./PlanView.jsx";
 import { createListener, speak, voiceStatus } from "./voice.js";
 
 const ACCEPT = ".dxf,.ifc,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
+
+// What the 3D viewer acts on; all but the first three also open the 3D tab.
+const VIEWER_ACTIONS = ["route", "highlight", "reload",
+  "teleport", "roof", "view", "doors", "outdoors", "look"];
 
 export default function App() {
   const [file, setFile] = useState(null);
@@ -85,15 +89,15 @@ export default function App() {
     if (teleport) setHere(teleport.room);
     const route = answer.actions.find((a) => a.type === "route");
     const marked = answer.actions.find((a) => a.type === "highlight");
-    if (route || marked) setBlueprint((b) => ({ ...b, route: route ? route.rooms : marked.rooms }));
+    if (route || marked) setBlueprint((b) => ({ ...b, route: route ? route.rooms : marked.rooms, idea: null }));
     if (answer.changed) {
       refreshFloorplan();
       if (!fromViewer && tab !== "3d") setGlbVersion((v) => v + 1);
     }
     if (fromViewer) return;
-    const view = answer.actions.filter((a) => ["teleport", "roof", "view", "route", "highlight", "reload"].includes(a.type));
+    const view = answer.actions.filter((a) => VIEWER_ACTIONS.includes(a.type));
     if (tab === "3d") sendToViewer(view);
-    else if (answer.actions.some((a) => ["teleport", "roof", "view"].includes(a.type))) {
+    else if (answer.actions.some((a) => VIEWER_ACTIONS.slice(3).includes(a.type))) {
       pendingActions.current = view;
       setTab("3d");
     }
@@ -223,7 +227,21 @@ export default function App() {
           <FixPanel
             blueprint={blueprint}
             onChange={(floorplan) => {
-              setBlueprint((b) => ({ ...b, floorplan, route: [] }));
+              setBlueprint((b) => ({ ...b, floorplan, route: [], idea: null }));
+              setGlbVersion((v) => v + 1);
+            }}
+          />
+        )}
+        {blueprint && (
+          <ImprovePanel
+            key={`improve-${blueprint.id}`}
+            blueprint={blueprint}
+            onShow={(s) => {
+              setBlueprint((b) => ({ ...b, route: s?.rooms || [], idea: s }));
+              if (s) setTab("plan");
+            }}
+            onChange={(floorplan) => {
+              setBlueprint((b) => ({ ...b, floorplan, route: [], idea: null }));
               setGlbVersion((v) => v + 1);
             }}
           />
@@ -254,7 +272,8 @@ export default function App() {
               ))}
               <span className="filename">{blueprint.filename}</span>
             </div>
-            {tab === "plan" && <PlanView floorplan={blueprint.floorplan} highlight={blueprint.route || []} />}
+            {tab === "plan" && <PlanView floorplan={blueprint.floorplan} highlight={blueprint.route || []}
+                                            idea={blueprint.idea} />}
             {tab === "light" && env && (
               <LightView env={env} floorplan={blueprint.floorplan} building={building} level={level}
                          onLevel={(i) => openLevel(building, i)} />
@@ -500,6 +519,72 @@ function FixPanel({ blueprint, onChange }) {
         </ul>
       )}
     </form>
+  );
+}
+
+// Ideas that keep the walls: swap two rooms, add a window or door, move a door.
+function ImprovePanel({ blueprint, onShow, onChange }) {
+  const [found, setFound] = useState(null); // { suggestions, notes }
+  const [shown, setShown] = useState(null);
+  const [applied, setApplied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const fp = blueprint.floorplan;
+
+  // The plan changed (here or by a correction): the old list no longer holds.
+  useEffect(() => {
+    if (found) suggestions(blueprint.id).then(setFound).catch((e) => setError(e.message));
+    setShown(null);
+  }, [fp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function act(fn) {
+    setBusy(true);
+    setError("");
+    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+
+  function show(s) {
+    const next = shown === s.id ? null : s;
+    setShown(next?.id || null);
+    onShow(next);
+  }
+
+  return (
+    <div className="card">
+      <h2>Improve the plan</h2>
+      <p className="hint">Small changes only: the walls stay where they are. Rules of thumb, not a code
+        check; ask an architect before building.</p>
+      <div className="row">
+        <button type="button" className="primary" disabled={busy}
+                onClick={() => act(async () => { setApplied(false); setFound(await suggestions(blueprint.id)); })}>
+          {busy ? "Working…" : found ? "Check again" : "Suggest improvements"}
+        </button>
+        {applied && (
+          <button type="button" disabled={busy} onClick={() => act(async () => {
+            onChange((await undo(blueprint.id)).floorplan); setApplied(false);
+          })}>Undo last</button>
+        )}
+      </div>
+      {error && <p className="error">{error}</p>}
+      {found?.suggestions.length > 0 && (
+        <ul className="ideas">
+          {found.suggestions.map((s) => (
+            <li key={s.id} className={shown === s.id ? "idea idea--on" : "idea"}>
+              <b>{s.title}</b>
+              <span className="why">{s.why}</span>
+              <span>{s.change}</span>
+              <div className="row">
+                <button type="button" onClick={() => show(s)}>{shown === s.id ? "Hide" : "Show on plan"}</button>
+                <button type="button" disabled={busy} onClick={() => act(async () => {
+                  onChange((await applySuggestion(blueprint.id, s.id)).floorplan); setApplied(true);
+                })}>Apply</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {found?.notes.length > 0 && <ul className="notes">{found.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+    </div>
   );
 }
 

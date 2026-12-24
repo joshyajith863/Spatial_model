@@ -80,6 +80,15 @@ export function undo(id) {
   return postJson(`/api/blueprints/${id}/undo`);
 }
 
+// Small improvements that leave the walls alone: { suggestions, notes }.
+export function suggestions(id) {
+  return request(`/api/blueprints/${id}/suggestions`);
+}
+
+export function applySuggestion(id, suggestion) {
+  return postJson(`/api/blueprints/${id}/suggestions/apply`, { id: suggestion });
+}
+
 export function review(id) {
   return postJson(`/api/blueprints/${id}/review`, { apply: true });
 }

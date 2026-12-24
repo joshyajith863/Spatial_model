@@ -235,3 +235,14 @@ label.inline input[type="checkbox"] { width: auto; }
 .pill--bad { background: #fde4e1; color: #a1281b; }
 .pill--na { background: #eef1f5; color: var(--muted); }
 .stack { margin: 8px 0; }
+
+/* Improvement ideas */
+.ideas { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.idea { display: flex; flex-direction: column; gap: 4px; font-size: 13px; padding: 9px 10px;
+  border: 1px solid var(--line, #dfe3ea); border-radius: 8px; }
+.idea--on { border-color: #c026d3; }
+.idea .why { color: var(--muted); font-size: 12px; }
+.idea button { font-size: 12px; padding: 3px 9px; }
+.idea-add, .idea-remove { stroke-width: 0.42; }
+.idea-add { stroke: #c026d3; }
+.idea-remove { stroke: #dc2626; stroke-dasharray: 0.12 0.1; }

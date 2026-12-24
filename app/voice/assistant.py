@@ -30,12 +30,12 @@ from app.models import NormalizedFloorplan
 
 INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "where_am_i",
            "where_is", "list_rooms", "count_rooms", "room_info", "describe_plan", "roof",
-           "view", "scenery", "doors", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
+           "view", "scenery", "doors", "improve", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
            "unknown")
 
 HELP = ("You can say: take me to the kitchen; how do I get to the bedroom; how big is this "
         "room; where is the nearest exit; what rooms are there; tell me about the hall; "
-        "show or hide the roof, or make it flat; show the trees; textured walls; open the doors; how bright is the kitchen; is the bedroom well ventilated; "
+        "show or hide the roof, or make it flat; show the trees; textured walls; open the doors; how can I improve this plan; how bright is the kitchen; is the bedroom well ventilated; "
         "which rooms are dark; or fix the plan, like: this room is the sauna.")
 
 
@@ -82,6 +82,10 @@ _RULES: list[tuple[str, str]] = [
                 r"(?P<plain>plain|simple|flat colou?red?))\s+(?:walls|materials|textures|look)$"),
     ("scenery", r"^(?:make (?:it|the walls|the house) )(?:look )?(?:(?P<textured>realistic|textured|real)|"
                 r"(?P<plain>plain|simple))$"),
+    ("improve", r"^(?:how (?:can|could|do|would) (?:i|we|you) improve|(?:can you )?(?:suggest|recommend|give me|"
+                r"show me|any)(?: some| any)? (?:improvements?|ideas|changes)|what (?:should|could|would) "
+                r"(?:i|we|you) (?:improve|change)|improve)(?: (?:for|to|in|about|on))?"
+                r"(?: (?:this|the|my))?(?: (?:plan|house|layout|blueprint|design|home))?\??$"),
     ("doors", r"^(?:(?P<open>open|swing open|unlock)|(?P<close>close|shut|lock))\s+(?:all\s+)?(?:the\s+|every\s+)?doors?(?:\s+(?:please|now))?$"),
     ("roof", r"^(?P<off>hide|remove|turn off|take off|take away|lose)\s+" + _THE + r"roof$"),
     ("roof", r"^" + _THE + r"roof\s+(?:(?P<on>on)|(?P<off>off))$"),
@@ -410,6 +414,18 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
         textured = "plain" not in slots
         return Reply("Textured walls on." if textured else "Plain walls.", intent,
                      [{"type": "look", "textured": textured}])
+    if intent == "improve":
+        from app.analysis import improve
+
+        found = improve.report(fp)
+        top = found["suggestions"][:3]
+        if not top:
+            return Reply(" ".join(found["notes"]), intent)
+        ideas = [re.sub(r"\s*\(room_\d+\)", "", s["title"]) for s in top]
+        return Reply(f"{len(found['suggestions'])} idea{'s' if len(found['suggestions']) != 1 else ''}: "
+                     + "; ".join(ideas) + ". Open the Improve panel to see why and apply them.", intent,
+                     [{"type": "highlight", "rooms": sorted({r for s in top for r in s["rooms"]})}],
+                     result=found)
     if intent == "doors":
         opening = "close" not in slots
         return Reply("Opening the doors." if opening else "Closing the doors.", intent,

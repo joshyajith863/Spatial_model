@@ -84,9 +84,29 @@ class MarkExit(BaseModel):
     exit: bool = True
 
 
+class SwapRooms(BaseModel):
+    """Exchange two rooms' uses (names): the walls stay where they are."""
+    op: Literal["swap_rooms"] = "swap_rooms"
+    rooms: list[str] = Field(min_length=2, max_length=2)
+
+
+class XY(BaseModel):
+    x: float
+    y: float
+
+
+class AddOpening(BaseModel):
+    """A new door or window across a wall, from `start` to `end` (metres)."""
+    op: Literal["add_opening"] = "add_opening"
+    kind: Literal["door", "window"]
+    start: XY
+    end: XY
+    wall_index: int | None = None
+
+
 EditOp = Annotated[
     Union[SetLabel, DeleteRoom, MergeRooms, DeleteOpening, SetOpeningKind,
-          DeleteStair, ConfirmStair, DeleteCabinet, MarkExit],
+          DeleteStair, ConfirmStair, DeleteCabinet, MarkExit, SwapRooms, AddOpening],
     Field(discriminator="op"),
 ]
 _OPS = TypeAdapter(list[EditOp])
@@ -113,6 +133,7 @@ class EditResult:
     messages: list[str] = field(default_factory=list)  # what changed
     notes: list[str] = field(default_factory=list)     # doubts, skips, hints
     changed: int = 0
+    added_openings: list = field(default_factory=list)  # appended after the batch
 
 
 # --- names -------------------------------------------------------------------
@@ -144,6 +165,16 @@ ROOM_TYPES = {
     "technical room": "Technical Room", "boiler room": "Technical Room",
     "plant room": "Technical Room", "mechanical room": "Technical Room",
     "workshop": "Workshop", "gym": "Gym", "playroom": "Playroom",
+    # Finnish plan abbreviations (OCR'd from Finnish drawings)
+    "mh": "Bedroom", "makuuhuone": "Bedroom", "oh": "Living Room", "olohuone": "Living Room",
+    "k": "Kitchen", "keittiö": "Kitchen", "keittio": "Kitchen", "rt": "Kitchen",
+    "et": "Entrance", "eteinen": "Entrance", "tk": "Entrance", "tuulikaappi": "Entrance",
+    "vh": "Dressing Room", "vaatehuone": "Dressing Room", "pesuh": "Bathroom", "ph": "Bathroom",
+    "kph": "Bathroom", "kylpyhuone": "Bathroom", "s": "Sauna", "sauna": "Sauna",
+    "th": "Office", "työhuone": "Office", "kh": "Utility Room", "kodinhoitohuone": "Utility Room",
+    "katt.h": "Technical Room", "kattilahuone": "Technical Room", "tekn": "Technical Room",
+    "var": "Storage", "varasto": "Storage", "autovaja": "Garage", "at": "Garage", "autotalli": "Garage",
+    "kuisti": "Porch", "terassi": "Terrace", "parveke": "Balcony", "ruok": "Dining Room",
     "nursery": "Bedroom", "kids room": "Bedroom", "children's room": "Bedroom",
 }
 
@@ -294,6 +325,7 @@ def apply_ops(fp: NormalizedFloorplan, ops: list, source: Source = "human",
 
     if drop_openings:
         work.openings = [o for i, o in enumerate(work.openings) if i not in drop_openings]
+    work.openings.extend(result.added_openings)
     if drop_stairs:
         work.stairs = [s for i, s in enumerate(work.stairs) if i not in drop_stairs]
     if drop_cabinets:
@@ -439,6 +471,36 @@ def _apply_one(fp, op, source, result, room_id, aliases, drop_openings, drop_sta
         result.messages.append(f"removed wardrobe {index}")
         result.changed += 1
 
+    elif op.op == "swap_rooms":
+        a, b = (room_id(r) for r in op.rooms)
+        if a == b:
+            raise EditError(f"swapping {a} with itself")
+        ra, rb = rooms[a], rooms[b]
+        fields = ("label", "label_source", "label_confidence", "label_reason")
+        va, vb = [getattr(ra, f) for f in fields], [getattr(rb, f) for f in fields]
+        for f, x, y in zip(fields, va, vb):
+            setattr(ra, f, y)
+            setattr(rb, f, x)
+        for room in (ra, rb):
+            if room.label:
+                room.label_source = "human"
+        result.messages.append(f"{a} is now {ra.label or 'unnamed'} and {b} is now {rb.label or 'unnamed'}")
+        result.changed += 1
+
+    elif op.op == "add_opening":
+        from app.models import Opening
+
+        width = ((op.end.x - op.start.x) ** 2 + (op.end.y - op.start.y) ** 2) ** 0.5
+        if not 0.4 <= width <= 4.0:
+            raise EditError(f"a {width:.2f} m {op.kind} (0.4 to 4 m expected)")
+        if op.wall_index is not None and not 0 <= op.wall_index < len(fp.walls):
+            raise EditError(f"there is no wall {op.wall_index}")
+        result.added_openings.append(Opening(
+            kind=op.kind, start=Point(x=op.start.x, y=op.start.y), end=Point(x=op.end.x, y=op.end.y),
+            width_m=round(width, 3), wall_index=op.wall_index, confidence=1.0, verified=True))
+        result.messages.append(f"added a {width:.2f} m {op.kind}")
+        result.changed += 1
+
     elif op.op == "mark_exit":
         rid = room_id(op.room)
         if op.exit and rid not in fp.exits:
@@ -501,4 +563,7 @@ def describe_op(op) -> str:
         "confirm_stair": lambda: f"confirm stair {op.stair}",
         "delete_cabinet": lambda: f"remove wardrobe {op.cabinet}",
         "mark_exit": lambda: f"{'mark' if op.exit else 'unmark'} {op.room} as an exit",
+        "swap_rooms": lambda: f"swap the uses of {op.rooms[0]} and {op.rooms[1]}",
+        "add_opening": lambda: f"add a {op.kind} at ({(op.start.x + op.end.x) / 2:.1f}, "
+                               f"{(op.start.y + op.end.y) / 2:.1f})",
     }[op.op]()

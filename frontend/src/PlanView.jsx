@@ -39,7 +39,7 @@ function treadLines(stair) {
 
 // `heat` (optional): a level of the daylight report, { points: [[x, y, df]],
 // grid_m, offset: [dx, dy] } - drawn as coloured tiles under the walls.
-export default function PlanView({ floorplan, highlight = [], heat = null }) {
+export default function PlanView({ floorplan, highlight = [], heat = null, idea = null }) {
   const [hover, setHover] = useState(null);
 
   const view = useMemo(() => {
@@ -126,6 +126,14 @@ export default function PlanView({ floorplan, highlight = [], heat = null }) {
               <title>{`opening ${i} · ${o.kind} · ${o.width_m.toFixed(2)} m · confidence ${o.confidence}${o.verified ? " · checked by you" : ""}`}</title>
             </line>
           ))}
+          {(idea?.ops || []).map((op, i) => {
+            const at = op.op === "add_opening" ? op
+              : op.op === "delete_opening" ? floorplan.openings[op.opening] : null;
+            return at && (
+              <line key={`idea-${i}`} x1={at.start.x} y1={at.start.y} x2={at.end.x} y2={at.end.y}
+                    className={op.op === "add_opening" ? "idea-add" : "idea-remove"} />
+            );
+          })}
         </g>
         {floorplan.rooms.map((room) => {
           const [cx, cy] = centroid(room.polygon);
@@ -154,7 +162,7 @@ export default function PlanView({ floorplan, highlight = [], heat = null }) {
           <span><i className="swatch swatch--cabinet" /> wardrobe ({floorplan.cabinets.length})</span>
         )}
         <span><i className="swatch swatch--unsure" /> unsure (low confidence)</span>
-        {highlight.length > 0 && <span><i className="swatch swatch--route" /> route</span>}
+        {highlight.length > 0 && <span><i className="swatch swatch--route" /> {idea ? "suggestion" : "route"}</span>}
         {heat && (
           <span className="heat-legend">
             daylight factor <i className="heat-bar" style={{ background: LEGEND_GRADIENT }} />
