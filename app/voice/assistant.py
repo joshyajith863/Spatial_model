@@ -677,8 +677,8 @@ def _env_rooms(ctx: Context) -> dict[str, dict]:
 def _environment_answer(intent: str, slots: dict, ctx: Context) -> Reply:
     rooms = _env_rooms(ctx)
     if not rooms:
-        return Reply(reply="I haven't worked out the light and air yet. Run Light and air "
-                           "on the plan first, then ask me again.", intent=intent)
+        return Reply(reply="I haven't worked out the light and air yet. "
+                           "Say: check the light and air. Then ask me again.", intent=intent)
     if intent == "dark_rooms":
         dark = [r for r in rooms.values()
                 if r["daylight"]["status"] in ("too dark", "slightly low")
