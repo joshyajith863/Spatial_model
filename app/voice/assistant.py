@@ -30,13 +30,13 @@ from app.models import NormalizedFloorplan
 
 INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "where_am_i",
            "where_is", "list_rooms", "count_rooms", "room_info", "describe_plan", "roof",
-           "view", "scenery", "doors", "furnish", "cost", "improve", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
+           "view", "scenery", "doors", "furnish", "cost", "redesign", "improve", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
            "unknown")
 
 HELP = ("You can say: take me to the kitchen; how do I get to the bedroom; how big is this "
         "room; where is the nearest exit; what rooms are there; tell me about the hall; "
         "show or hide the roof, or make it flat; show the trees; textured walls; open the doors; how can I improve this plan; how bright is the kitchen; is the bedroom well ventilated; "
-        "which rooms are dark; estimate the cost; put a sofa in the living room; move it left 50 cm; turn it; or fix the plan, like: this room is the sauna.")
+        "which rooms are dark; estimate the cost; redesign the house, like: a bigger kitchen and a second bathroom; put a sofa in the living room; move it left 50 cm; turn it; or fix the plan, like: this room is the sauna.")
 
 
 @dataclass
@@ -192,7 +192,8 @@ LLM_PROMPT = (
     "furnish = furniture or materials: also give \"command\", the wish rewritten as one of: "
     "put a <thing> in the <room>; use the <material> on the <room> floor; move the <thing> "
     "left 50 cm; turn the <thing> 90; remove the <thing>; show me <things>. "
-    "cost = what it costs to build the house. Never compute anything."
+    "cost = what it costs to build the house. "
+    "redesign = they want the house itself changed: rooms bigger, smaller, new, gone or joined, or a need that asks for it. Never compute anything."
 )
 
 
@@ -351,6 +352,7 @@ class Context:
     undo: Callable[[], dict] | None = None
     environment: dict | None = None    # this floor's light & air report, once run
     cost: Callable[[str], object] | None = None     # the building cost; None if not about it
+    redesign: Callable[..., object] | None = None   # other versions of the plan; None if not about them
     furnish: Callable[[str], object] | None = None  # furniture and materials; None if not about them
     undo_furnish: Callable[[], bool] | None = None  # True when furnishing was the last change
     placed: list = field(default_factory=list)      # furniture on this floor
@@ -381,14 +383,25 @@ def _retry(ctx: Context, ref: str) -> str:
     return resolve_room(ctx.fp, ref)  # raises with the list of rooms
 
 
+def _names_a_part(text: str) -> bool:
+    from app.analysis.wishes import about_rooms
+
+    return about_rooms(text) or bool(re.search(r"\d|\b(?:this|here|room|door|window|opening|stair|step|wardrobe|cabinet|exit|wall|plan|scale)", text.lower()))
+
+
 def respond(text: str, ctx: Context) -> Reply:
     """Answer one command. Never raises for a sentence it cannot use; it says so."""
     intent, slots = read_intent(text)
     by = "rules"
+    if intent == "correction" and llm.enabled() and not _names_a_part(text):
+        intent = "unknown"        # "my mother is moving in": nothing on the plan is named, so ask the model
     try:
         done = ctx.cost(text) if ctx.cost else None
         if done is not None:
             return Reply(done.reply, "cost", [], done.result)
+        done = ctx.redesign(text) if ctx.redesign and intent in ("unknown", "correction") else None
+        if done is not None:
+            return Reply(done.reply, "redesign", done.actions, done.result, changed=done.changed, by=done.by)
         # "The sofa is 2 m wide" reads like a correction of the plan: ask the furniture first.
         if intent in ("unknown", "correction") and ctx.furnish:
             done = ctx.furnish(_clean(text))
@@ -402,6 +415,11 @@ def respond(text: str, ctx: Context) -> Reply:
                 done = ctx.cost("estimate") if ctx.cost else None
                 if done is not None:
                     return Reply(done.reply, "cost", [], done.result, by=by)
+                intent = "unknown"
+            if intent == "redesign":
+                done = ctx.redesign(text, sure=True) if ctx.redesign else None
+                if done is not None:
+                    return Reply(done.reply, "redesign", done.actions, done.result, changed=done.changed, by=by)
                 intent = "unknown"
             if intent == "furnish":
                 done = ctx.furnish(_clean(slots.get("command", ""))) if ctx.furnish else None

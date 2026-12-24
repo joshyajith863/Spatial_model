@@ -16,6 +16,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from app.api.blueprints import (BLUEPRINTS, _apply_and_record, _draft, undo_blueprint)
+from app.api import redesign
 from app.api.cost import job_of
 from app.cost import words as cost_words
 from app.cost.estimate import CostError
@@ -101,6 +102,7 @@ def _answer(blueprint_id: str, body: AskRequest) -> AskResponse:
                   environment=bp.get("environment"))
     ctx.furnish = lambda text: furnish.read(text, ctx, bp, body.picked)
     ctx.cost = cost
+    ctx.redesign = lambda text, sure=False: redesign.chat(blueprint_id, bp, floorplan, text, sure, body.allow_edits)
     ctx.undo_furnish = lambda: furnish.undo(bp)
     reply = respond(body.text, ctx)
     if reply.result is not None and reply.intent in ("find_path", "check_egress",

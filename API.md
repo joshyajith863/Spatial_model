@@ -123,6 +123,13 @@ Upload a blueprint file, parse it into a `NormalizedFloorplan`, and store it as 
 ### `POST /api/blueprints/example`
 A small made-up house (six rooms), stored like an upload. No body. **Output (200):** `BlueprintSummary`.
 
+### `POST /api/blueprints/{blueprint_id}/redesign`
+`{"text": "a bigger kitchen and a second bathroom"}` gives `{ "reply", "read_by", "wish", "versions": [{ "title", "changes",
+"notes", "rooms", "walls": {"built", "down"}, "floorplan" }] }`, best first, at most three. The plan is not changed.
+**422** with the reason when the wish is not understood or cannot be done.
+`POST .../redesign/{n}/use` makes version `n` (from 1) the plan; `/undo` takes it back. **409** when there is no such
+version or the plan was changed since.
+
 ### `GET /api/blueprints/{blueprint_id}/suggestions`
 Small improvements worked out from the plan: `{ "suggestions": [{ "id", "title", "why", "change", "rooms", ... }] }`.
 `POST .../suggestions/apply` with `{"id": "..."}` makes one; `/undo` takes it back.

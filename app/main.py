@@ -19,7 +19,7 @@ from fastapi.openapi.docs import (
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import blueprints, buildings, cost, design, environment, mesh, query, site, voice
+from app.api import blueprints, buildings, cost, design, environment, mesh, query, redesign, site, voice
 
 app = FastAPI(
     title="Spatial Copilot",
@@ -40,6 +40,7 @@ app.add_middleware(
 )
 
 app.include_router(blueprints.router, prefix="/api/blueprints", tags=["blueprints"])
+app.include_router(redesign.router, prefix="/api/blueprints", tags=["blueprints"])
 app.include_router(query.router, prefix="/api/query", tags=["query"])
 app.include_router(mesh.router, prefix="/api/mesh", tags=["mesh"])
 app.include_router(site.router, prefix="/api/site", tags=["site"])

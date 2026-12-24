@@ -40,7 +40,7 @@ function treadLines(stair) {
 
 // `heat` (optional): a level of the daylight report, { points: [[x, y, df]],
 // grid_m, offset: [dx, dy] } - drawn as coloured tiles under the walls.
-export default function PlanView({ floorplan, highlight = [], heat = null, idea = null }) {
+export default function PlanView({ floorplan, highlight = [], heat = null, idea = null, walls = null }) {
   const [hover, setHover] = useState(null);
 
   const view = useMemo(() => {
@@ -117,6 +117,9 @@ export default function PlanView({ floorplan, highlight = [], heat = null, idea 
               strokeWidth={w.thickness_m || DEFAULT_WALL_M}
             />
           ))}
+          {["down", "built"].flatMap((kind) => (walls?.[kind] || []).map(([x0, y0, x1, y1], i) => (
+            <line key={`${kind}-${i}`} x1={x0} y1={y0} x2={x1} y2={y1} className={`wall-${kind}`} />
+          )))}
           {floorplan.openings.map((o, i) => (
             <line
               key={i}
@@ -163,7 +166,9 @@ export default function PlanView({ floorplan, highlight = [], heat = null, idea 
           <span><i className="swatch swatch--cabinet" /> wardrobe ({floorplan.cabinets.length})</span>
         )}
         <span><i className="swatch swatch--unsure" /> unsure (low confidence)</span>
-        {highlight.length > 0 && <span><i className="swatch swatch--route" /> {idea ? "suggestion" : "route"}</span>}
+        {walls && <span><i className="swatch swatch--built" /> new wall</span>}
+        {walls?.down.length > 0 && <span><i className="swatch swatch--down" /> taken down</span>}
+        {highlight.length > 0 && <span><i className="swatch swatch--route" /> {walls ? "changed room" : idea ? "suggestion" : "route"}</span>}
         {heat && (
           <span className="heat-legend">
             daylight factor <i className="heat-bar" style={{ background: LEGEND_GRADIENT }} />

@@ -1,7 +1,7 @@
 // The chat: messages, the box to type in, and the commands menu.
 import { plain } from "./words.js";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GROUPS, search } from "./commands.js";
+import { GROUPS, begun, search } from "./commands.js";
 import { CostCard } from "./Cost.jsx";
 import Icon, { Ring } from "./icons.jsx";
 
@@ -68,7 +68,7 @@ export default function Chat({ messages, busy, chips, onSend, onAttach, onDo, mi
   const [all, setAll] = useState(false);
   const [closed, setClosed] = useState(null);       // the answer that was put away
   const end = useRef(null);
-  const slash = /^[/\\]/.test(text);
+  const slash = /^[/\\]/.test(text) && !begun(text.slice(1));
   const menu = menuOpen || slash;
   const last = messages.at(-1)?.id ?? null;
   const asked = messages.findLastIndex((m) => m.role === "me");

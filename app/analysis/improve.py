@@ -85,6 +85,7 @@ class Facts:
             if len(room.polygon) >= 3:
                 poly = Polygon([(p.x, p.y) for p in room.polygon])
                 self.polys[room.id] = poly if poly.is_valid else poly.buffer(0)
+        self._boxes = [(rid, p, p.bounds) for rid, p in self.polys.items() if not p.is_empty]
         self.rooms = {r.id: r for r in fp.rooms if r.id in self.polys}
         self.type = {rid: label_type(r.label) for rid, r in self.rooms.items()}
         self.group = {rid: GROUP.get(t or "") for rid, t in self.type.items()}
@@ -112,10 +113,12 @@ class Facts:
         dx, dy = o.end.x - o.start.x, o.end.y - o.start.y
         n = math.hypot(dx, dy) or 1.0
         found = []
+        far = PROBE_M[-1] + 0.01
+        near = [(r, p) for r, p, (x0, y0, x1, y1) in self._boxes if x0 - far <= mx <= x1 + far and y0 - far <= my <= y1 + far]
         for sign in (1, -1):
             for d in PROBE_M:
                 pt = SPoint(mx - sign * dy / n * d, my + sign * dx / n * d)
-                hit = next((r for r, p in self.polys.items() if p.contains(pt)), None)
+                hit = next((r for r, p in near if p.contains(pt)), None)
                 if hit:
                     if hit not in found:
                         found.append(hit)

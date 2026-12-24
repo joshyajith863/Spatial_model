@@ -1,7 +1,7 @@
 // npm test: what people type reaches the right function.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COMMANDS, lightOptions, understand } from "./commands.js";
+import { COMMANDS, begun, lightOptions, understand } from "./commands.js";
 
 const act = (text) => understand(text)?.act ?? "server";
 
@@ -19,6 +19,8 @@ test("other ways to say it", () => {
     "Can you please open a plan?": "pickPlan", "show me the demo": "example", "3d": "view3d", "plan": "view2d",
     "how can I improve this house?": "suggest", "suggest": "suggest", "suggest something": "suggest", "apply suggestion 2": "accept",
     "accept 3": "accept", "accept it": "accept", "decline": "decline", "accept all": "acceptAll", "show me the suggestion": "showIdea",
+    "show version 2": "showVersion", "version 3": "showVersion", "show me the second version": "showVersion",
+    "use version 2": "server", "redesign": "server", "a bigger kitchen and a second bathroom": "server", "make the kitchen bigger": "server",
     "analyse the daylight for a hot dry climate": "light", "ground floor": "floor", "floor 2": "floor",
     "https://shop.example/sofa": "link", "what can you do?": "menu", "download the model": "download",
     "use yolo": "engine", "fullscreen": "fullOn", "go full screen": "fullOn", "exit fullscreen": "fullOff", "gps": "gps", "use gps": "gps", "show the cost breakdown": "costTable", "VR": "vr", "hide the light map": "lightMap",
@@ -35,4 +37,9 @@ test("light and air options", () => {
   assert.deepEqual(lightOptions(" for a warm humid climate, north is 30, latitude 10.5, accurate"),
     { climate: "warm_humid", engine: "auto", quality: "accurate", north_offset_deg: 30, latitude: 10.5 });
   assert.equal(lightOptions("").climate, "composite");
+});
+
+test("a slash command that was filled in is sent, not looked up again", () => {
+  for (const t of ["redesign a bigger kitchen", "Redesign: a second bathroom", "transport is 20000", "take me to the kitchen"]) assert.ok(begun(t), t);
+  for (const t of ["redesign", "redesign: ", "estimate", "sofa", "", "transport is"]) assert.ok(!begun(t), t);
 });

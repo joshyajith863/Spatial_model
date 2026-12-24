@@ -36,6 +36,12 @@ python main.py serve --port 8000 --open
 - [x] Suggested improvements: swap rooms, add or move a door or window
 - [x] Suggestions as pop-ups at the top left with **Accept** and **Decline**, and `/suggest`
 
+### Redesigning from text
+- [x] A wish in plain words gives up to three versions: bigger, smaller, new, joined, removed, swapped rooms, new use
+- [x] Versions compared on the plan, with new and removed walls, room sizes and the difference in cost
+- [x] Accept, decline and undo, in the chat, by voice and in the panel
+- [x] Wishes that do not fit are named, with the reason
+
 ### 3D and VR
 - [x] 3D model with floors, ceilings, stairs, window glass, panelled doors that open
 - [x] Pitched and flat concrete roof
@@ -80,7 +86,7 @@ python main.py serve --port 8000 --open
 
 ## How it was checked
 
-- 428 server tests and 4 groups of chat command tests pass.
+- 525 server tests and 5 groups of chat command tests pass.
 - Every command in the menu was run in a real browser (Chromium, drawing in software), with the example house and with
   real files: two DXF floors, an IFC model with two storeys, a PDF, an image, product photos, a 3D file.
 - Phone size (390 × 800) and full screen were checked the same way.
@@ -105,6 +111,9 @@ again, do it in one go and resume only from a full `last.pt`.
 
 ## ⬜ Open
 
+- [ ] Redesign: building outwards, several floors together, a whole house from nothing
+- [ ] Redesign: which walls carry the house is not known, so an engineer must check
+- [ ] Redesign: free wording tried with a stand-in model only, not yet with a real Ollama model
 - [ ] Moving furniture by hand inside VR
 - [ ] Augmented reality on a phone
 - [ ] Averaging missing or contradicting measurements with the language model

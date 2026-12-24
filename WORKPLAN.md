@@ -342,6 +342,8 @@ LLM on top for phrasing and cross-metric trade-off reasoning.
 - **Material / embodied-carbon hook** — stub for later; surface area feeds an embodied-CO₂
   estimate once a per-material factor exists.
 
+- [x] **Redesign from text** (added later): a wish in plain words gives versions of the plan to accept or decline.
+
 ### Definition of done for this model
 
 One confirmed plan in → a ranked list of suggestions out, each tagged with the triggering

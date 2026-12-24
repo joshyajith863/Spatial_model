@@ -5,6 +5,7 @@ computer and everything is done from one small chat box.
 
 - **Reads** DXF, PNG/JPG, PDF and IFC plans: walls, rooms, doors, windows, stairs, bathrooms, wardrobes.
 - **Shows** it as a 2D plan, a 3D model and in VR, with one or several floors.
+- **Redesigns** the inside from a wish in plain words, with versions to compare.
 - **Checks** daylight and ventilation, and suggests small improvements you accept or decline.
 - **Furnishes** it with 251 rated pieces of real furniture, or your own products.
 - **Estimates** the building cost, for Kerala.
@@ -66,7 +67,7 @@ do ordinary sentences.
 | Explore | *take me to the kitchen*, *how do I get to the bedroom*, *where is the nearest exit*, *how big is the hall*, *enter VR* |
 | Look | *hide the roof*, *make the roof flat*, *open the doors*, *show the trees*, *textured walls*, *top view*, *full screen* |
 | Furnish | *show me sofas*, *put a bed in the bedroom*, *move it left 50 cm*, *turn it*, *push it against the wall*, *save the design* |
-| Improve | */suggest*, *accept*, *decline*, *check the light and air*, *which rooms are dark* |
+| Improve | *a bigger kitchen and a second bathroom*, */redesign ...*, *use version 2*, */suggest*, *accept*, *decline*, *check the light and air*, *which rooms are dark* |
 | Cost | */estimate*, *use my location*, *transport is 20,000*, *labour is 480 per sq ft*, *premium finish*, *update the rates* |
 | Floors | *add a floor above*, *split into floors*, *go upstairs*, *floor height is 3 m* |
 | Chat | *read replies aloud*, *status*, *clear the chat* |
@@ -140,6 +141,33 @@ scraped: photos, sizes and models come from an open data set (see *Credits*). `s
 
 Links are fetched by the server, so `app/design/links.py` opens public web addresses only (checked at every
 redirect), never the local network.
+
+## Redesign from your words
+
+Say what you want from the house: *a bigger kitchen and a second bathroom*. Up to three versions open at the top
+left. **Now / 1 / 2 / 3** compares them on the plan: new walls in pink, walls to take down dashed red, changed rooms
+in yellow. Each lists the new room sizes, the metres of wall, the doors and windows, and the rough difference in cost
+(Kerala rates; pipes and fittings not counted). *Accept* makes it the plan in 2D and 3D, *undo* brings the old one back.
+
+| Wish | Say |
+|---|---|
+| Size | *make the kitchen bigger*, *the bedroom 2 m² bigger*, *kitchen 20 m2*, *a smaller hallway* |
+| New room | *another bathroom*, *3 bedrooms*, *add a storage* |
+| Open up, remove | *open up the kitchen and the living room*, *remove the office* |
+| Change use, swap | *turn the office into a bedroom*, *swap the bedroom and the office* |
+| Leave alone | *..., but keep the bedroom* |
+
+`/redesign` followed by a wish always asks for versions. Common wordings are read by rules; with Ollama running,
+freer ones (*my mother is moving in*) go to the model, which only works out what is wanted. Geometry draws every
+wall, and a version is dropped if a room would be cut off, too small or too narrow, lose its only window, or be
+reached only through a bedroom. When part of a wish does not fit, the rest is offered and the reason is given.
+
+**These are sketches.** The program cannot tell which walls carry the house: an engineer must check before a wall is
+moved. It rearranges what is inside the outer walls of one floor; it does not build outwards, change several floors
+together, or design a house from nothing. Several wishes on a large plan can take up to half a minute.
+
+API: `POST /api/blueprints/{id}/redesign` with `{"text": "..."}`, then `POST .../redesign/{n}/use`. The code is in
+`app/analysis/`: `wishes.py` reads the sentence, `reshape.py` moves walls, `redesign.py` finds and scores the versions.
 
 ## Suggested improvements
 

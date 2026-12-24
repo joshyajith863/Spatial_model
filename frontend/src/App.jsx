@@ -7,6 +7,7 @@ import Icon from "./icons.jsx";
 import PlanView from "./PlanView.jsx";
 import Shelf from "./Shelf.jsx";
 import Suggest, { gather } from "./Suggest.jsx";
+import Versions from "./Versions.jsx";
 import { Details, LightView } from "./Views.jsx";
 import { createListener, speak, stopSpeaking, voiceStatus } from "./voice.js";
 
@@ -50,6 +51,7 @@ export default function App() {
   const [filter, setFilter] = useState({ group: null, text: "" });
   const [ideas, setIdeas] = useState([]);          // improvements for the plan as it is now
   const [declined, setDeclined] = useState(() => new Set());
+  const [versions, setVersions] = useState(null);  // a redesign: { list: [{ n, title, floorplan, ... }], at }; at 0 is the plan now
   const [quiet, setQuiet] = useState(false);       // suggestions put away until asked for
   const [adding, setAdding] = useState(null);
   const [library, setLibrary] = useState(0);       // counts changes of the person's own products
@@ -263,11 +265,35 @@ export default function App() {
       const answer = await api.assistant(plan.id, text, { room: here, picked: picked?.id || null });
       if (answer.here) setHere(answer.here);
       if (answer.changed) await refresh();
+      if (answer.intent === "redesign" && answer.changed) { setEnv(null); setView((v) => (v === "light" ? "plan" : v)); }
       show(answer.actions);
+      if (answer.result?.versions) {
+        setVersions({ list: answer.result.versions.map((v, i) => ({ ...v, n: i + 1 })), at: 1 });
+        setView("plan");
+        const n = answer.result.versions.length;      // the panel at the top left has the rest
+        return { text: `You want: ${answer.result.wish}. ${n === 1 ? "Here is one way" : `Here are ${n} ways`} to do it. These are sketches: an engineer must check the walls before anything is built.` };
+      }
+      if (answer.intent === "redesign" && answer.changed) return { text: answer.reply, buttons: [{ say: "Show the 3D model" }, { say: "Undo" }] };
       if (answer.intent === "unknown" && answer.reply.startsWith("Sorry, I didn't get that")) return { text: "I didn't get that. Try other words, or pick a command.", buttons: [{ label: "Show the commands", say: "Commands" }] };
       return answer.intent === "cost" ? priced(answer) : answer.reply;
     }, loud);
   }
+
+  // --- redesigning --------------------------------------------------------------------------------
+  const useVersion = (n) => send(`Use version ${n}`);
+  function showVersion(n) {
+    if (!versions) return "There are no versions. Ask for one, like: a bigger kitchen.";
+    if (n && !versions.list.some((v) => v.n === n)) return `There is no version ${n}.`;
+    setVersions((v) => ({ ...v, at: n }));
+    setView("plan");
+    return versions.list.find((v) => v.n === n)?.title;
+  }
+  function declineVersion(n = versions.at) {
+    const left = versions.list.filter((v) => v.n !== n);
+    setVersions(left.length ? { list: left, at: left[0].n } : null);
+    return left.length ? `Declined version ${n}.` : "Declined. Your plan stays as it is.";
+  }
+  useEffect(() => { setVersions(null); }, [plan?.id, plan?.floorplan]);   // they were made from the plan as it was
 
   // --- suggestions ----------------------------------------------------------------------------
   const suggested = plan ? gather(ideas, plan.floorplan, declined) : [];
@@ -358,8 +384,9 @@ export default function App() {
       if (!all.length) return ["Nothing to suggest: windows, doors and neighbours look fine.", ...fresh.notes.filter((n) => !n.startsWith("Nothing")), ...r.notes].join(" ");
       return ["They are at the top left:", all.map((s, i) => `\n${i + 1}. ${s.title}`).join(""), "\nRules of thumb, not a building code check.", ...r.notes].join(" ");
     },
-    accept: ({ n }) => accept(suggested[Number(n || 1) - 1]),
-    decline: ({ n }) => decline(suggested[Number(n || 1) - 1]),
+    showVersion: ({ n, nth }) => showVersion(nth ? { first: 1, second: 2, third: 3 }[nth] : Number(n)),
+    accept: ({ n }) => (versions ? void useVersion(n || versions.at || versions.list[0].n) : accept(suggested[Number(n || 1) - 1])),
+    decline: ({ n }) => (versions ? declineVersion(Number(n) || versions.at || versions.list[0].n) : decline(suggested[Number(n || 1) - 1])),
     acceptAll: async () => {
       const done = [];
       let fp = plan.floorplan;
@@ -556,9 +583,11 @@ export default function App() {
     }
   }
 
+  const version = versions?.list.find((v) => v.n === versions.at);
+  const hasKitchen = plan?.floorplan.rooms.some((r) => /kitchen/i.test(r.label || ""));
   const chips = !plan ? START
     : picked && view === "3d" ? ["Turn it", "Push it against the wall", "Copy it", "Remove it"]
-      : messages.length < 4 ? ["Put a sofa in the living room", "Check the light and air", "Estimate the cost"] : [];
+      : messages.length < 4 ? ["Put a sofa in the living room", hasKitchen ? "A bigger kitchen and a second bathroom" : "Check the light and air", "Estimate the cost"] : [];
   const views = [["plan", "2D plan"], ["3d", "3D"], ...(env ? [["light", "Light"]] : []), ...(cost ? [["cost", "Cost"]] : []), ["details", "Details"]];
 
   return (
@@ -582,7 +611,9 @@ export default function App() {
                   }} />
         )}
         {plan && view === "plan" && (
-          <div className="layer layer--on"><PlanView floorplan={plan.floorplan} highlight={marked.rooms} idea={marked.idea} /></div>
+          <div className="layer layer--on">{version
+            ? <PlanView floorplan={version.floorplan} highlight={version.rooms} walls={version.walls} />
+            : <PlanView floorplan={plan.floorplan} highlight={marked.rooms} idea={marked.idea} />}</div>
         )}
         {plan && view === "light" && env && (
           <div className="layer layer--on layer--scroll"><LightView env={env} floorplan={plan.floorplan} building={building} level={level} /></div>
@@ -616,7 +647,11 @@ export default function App() {
                 </nav>
               )}
             </div>
-            {suggested.length > 0 && !quiet && (view === "plan" || view === "3d") && (
+            {versions && view === "plan" && (
+              <Versions list={versions.list} at={versions.at} busy={busy > 0} onShow={showVersion} onAccept={useVersion}
+                        onDecline={(n) => { declineVersion(n); }} onClose={() => setVersions(null)} />
+            )}
+            {!versions && suggested.length > 0 && !quiet && (view === "plan" || view === "3d") && (
               <Suggest list={suggested} busy={busy > 0} onShow={look} onClose={() => setQuiet(true)}
                        onAccept={(s) => run(() => accept(s))} onDecline={(s) => run(async () => decline(s))} />
             )}

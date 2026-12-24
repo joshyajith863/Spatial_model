@@ -209,10 +209,10 @@ def canonical_label(text: str) -> str:
 
 
 def label_type(label: str | None) -> str | None:
-    """'Bathroom 2' -> 'Bathroom' (for typical-area checks)."""
+    """'Bathroom 2' -> 'Bathroom', 'Living Room and Kitchen' -> 'Living Room'."""
     if not label:
         return None
-    return re.sub(r"\s+\d+$", "", label)
+    return re.sub(r"\s+\d+$", "", label.split(" and ")[0])
 
 
 # --- references --------------------------------------------------------------

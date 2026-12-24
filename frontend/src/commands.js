@@ -90,6 +90,10 @@ export const COMMANDS = [
     match: /^(?:load|open)(?: an?| the| my)?(?: saved)? design$/ },
 
   // --- Improve
+  { group: "Improve", say: "Redesign: ", hint: "then your wish, like: a bigger kitchen and a second bathroom", plan: true, fill: true },
+  { group: "Improve", say: "Show version 1", hint: "of a redesign, on the plan", plan: true, fill: true, act: "showVersion",
+    match: /^(?:show(?: me)? |see |look at )?(?:the )?(?:version (?<n>\d+)|(?<nth>first|second|third) version)$/ },
+  { group: "Improve", say: "Use version 1", hint: "makes it the plan; undo brings the old one back", plan: true, fill: true },
   { group: "Improve", say: "Suggest improvements", hint: "asks the model too; they pop up at the top left", plan: true, act: "suggest",
     match: /^(?:how (?:can|could|do|would) (?:i|we|you) improve|(?:suggest|recommend|give me|show me|any)(?: me)?(?: some| any| the)? (?:improvements?|ideas|changes|suggestions|a suggestion|something)|suggest(?:ions?)?|ideas|improve)\b.*$/ },
   { group: "Improve", say: "Accept the suggestion", hint: "or: accept 2", plan: true, act: "accept",
@@ -183,6 +187,15 @@ export function lightOptions(rest) {
     north_offset_deg: number(/north\D{0,8}(-?\d+(?:\.\d+)?)/),
     latitude: number(/latitude\D{0,6}(-?\d+(?:\.\d+)?)/),
   };
+}
+
+// Is this one of the commands to be finished, with something filled in? "transport is 2000"
+export function begun(text) {
+  const t = text.trim().toLowerCase();
+  return COMMANDS.some((c) => {
+    const stem = c.say.trim().toLowerCase().replace(/:$/, "");
+    return c.fill && /[ ]$/.test(c.say) && t.startsWith(`${stem}`) && /^:?\s*[^\s:]/.test(t.slice(stem.length)) && /^[\s:]/.test(t.slice(stem.length));
+  });
 }
 
 export function search(query) {
