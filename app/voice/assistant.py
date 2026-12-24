@@ -30,13 +30,13 @@ from app.models import NormalizedFloorplan
 
 INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "where_am_i",
            "where_is", "list_rooms", "count_rooms", "room_info", "describe_plan", "roof",
-           "view", "scenery", "doors", "improve", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
+           "view", "scenery", "doors", "furnish", "cost", "improve", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
            "unknown")
 
 HELP = ("You can say: take me to the kitchen; how do I get to the bedroom; how big is this "
         "room; where is the nearest exit; what rooms are there; tell me about the hall; "
         "show or hide the roof, or make it flat; show the trees; textured walls; open the doors; how can I improve this plan; how bright is the kitchen; is the bedroom well ventilated; "
-        "which rooms are dark; or fix the plan, like: this room is the sauna.")
+        "which rooms are dark; estimate the cost; put a sofa in the living room; move it left 50 cm; turn it; or fix the plan, like: this room is the sauna.")
 
 
 @dataclass
@@ -189,7 +189,10 @@ LLM_PROMPT = (
     "where a room is; room_info = facts about a room; count_rooms needs room = the kind; "
     "roof uses on; view uses room = 'top' or 'reset'; correction = the user says the plan "
     "is wrong (a room's name, a door, a stair). Copy room names as the user said them. "
-    "Never compute anything."
+    "furnish = furniture or materials: also give \"command\", the wish rewritten as one of: "
+    "put a <thing> in the <room>; use the <material> on the <room> floor; move the <thing> "
+    "left 50 cm; turn the <thing> 90; remove the <thing>; show me <things>. "
+    "cost = what it costs to build the house. Never compute anything."
 )
 
 
@@ -204,6 +207,8 @@ def _llm_intent(text: str, room_names: list[str]) -> tuple[str, dict]:
     if data.get("room"):
         slots["r"] = str(data["room"])
         slots["kind"] = str(data["room"])
+    if data.get("command"):
+        slots["command"] = str(data["command"])
     if data.get("room_from"):
         slots["a"] = str(data["room_from"])
     if data.get("room_to"):
@@ -345,6 +350,9 @@ class Context:
     correct: Callable[[str], dict] | None = None   # applies a correction; returns a summary
     undo: Callable[[], dict] | None = None
     environment: dict | None = None    # this floor's light & air report, once run
+    cost: Callable[[str], object] | None = None     # the building cost; None if not about it
+    furnish: Callable[[str], object] | None = None  # furniture and materials; None if not about them
+    undo_furnish: Callable[[], bool] | None = None  # True when furnishing was the last change
 
 
 def _resolve(ctx: Context, ref: str | None) -> str:
@@ -376,11 +384,29 @@ def respond(text: str, ctx: Context) -> Reply:
     """Answer one command. Never raises for a sentence it cannot use; it says so."""
     intent, slots = read_intent(text)
     by = "rules"
-    if intent == "unknown" and llm.enabled():
-        names = [r.label or r.id for r in ctx.fp.rooms]
-        intent, slots = _llm_intent(text, names)
-        by = "llm"
     try:
+        done = ctx.cost(text) if ctx.cost else None
+        if done is not None:
+            return Reply(done.reply, "cost", [], done.result)
+        # "The sofa is 2 m wide" reads like a correction of the plan: ask the furniture first.
+        if intent in ("unknown", "correction") and ctx.furnish:
+            done = ctx.furnish(_clean(text))
+            if done is not None:
+                return Reply(done.reply, "furnish", done.actions, done.result)
+        if intent == "unknown" and llm.enabled():
+            names = [r.label or r.id for r in ctx.fp.rooms]
+            intent, slots = _llm_intent(text, names)
+            by = "llm"
+            if intent == "cost":
+                done = ctx.cost("estimate") if ctx.cost else None
+                if done is not None:
+                    return Reply(done.reply, "cost", [], done.result, by=by)
+                intent = "unknown"
+            if intent == "furnish":
+                done = ctx.furnish(_clean(slots.get("command", ""))) if ctx.furnish else None
+                if done is not None:
+                    return Reply(done.reply, "furnish", done.actions, done.result, by=by)
+                intent = "unknown"
         reply = _answer(intent, slots, text, ctx)
     except EditError as exc:
         reply = Reply(reply=str(exc), intent=intent)
@@ -401,6 +427,8 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
     if intent in ("daylight", "ventilation", "dark_rooms"):
         return _environment_answer(intent, slots, ctx)
     if intent == "undo":
+        if ctx.undo_furnish and ctx.undo_furnish():
+            return Reply("Undone.", intent, [{"type": "furnish"}])
         if ctx.undo is None:
             return Reply("There's nothing to undo here.", intent)
         ctx.undo()
@@ -423,7 +451,7 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
             return Reply(" ".join(found["notes"]), intent)
         ideas = [re.sub(r"\s*\(room_\d+\)", "", s["title"]) for s in top]
         return Reply(f"{len(found['suggestions'])} idea{'s' if len(found['suggestions']) != 1 else ''}: "
-                     + "; ".join(ideas) + ". Open the Improve panel to see why and apply them.", intent,
+                     + "; ".join(ideas) + ". Say, for example, apply idea 1.", intent,
                      [{"type": "highlight", "rooms": sorted({r for s in top for r in s["rooms"]})}],
                      result=found)
     if intent == "doors":

@@ -290,6 +290,7 @@
           "ok",
         );
         addLinks();
+        window.parent.postMessage({ type: "spatial-copilot:calibrated" }, "*");
       } catch (err) {
         setStatus(String(err.message || err), "err");
       }

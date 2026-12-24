@@ -39,6 +39,11 @@
     #legend .ticks { display: flex; justify-content: space-between; color: #9aa0aa; font-size: 11px; }
     #legend .air { margin-top: 8px; color: #9aa0aa; font-size: 11px; line-height: 1.5; }
     #legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 4px; }
+    /* Inside the chat app (?embed=1) the page around the viewer has the controls. */
+    body.embed { background: #dfe6e3; }
+    body.embed #hud, body.embed #help, body.embed #VRButton, body.embed #btnFurnish, body.embed #furnish { display: none !important; }
+    body.embed #legend { background: rgba(255,255,255,.92); border-color: #d3dbd8; color: #13201d; right: 16px; left: auto; top: 16px; bottom: auto; }
+    body.embed #legend .ticks, body.embed #legend .air { color: #5d6b67; }
   </style>
   <!-- Three.js vendored locally (app/static/vendor/three) so a CDN-blocked
        demo network still loads the viewer. Pin the version here. -->
@@ -120,6 +125,9 @@
     // ?bps=<id0>,<id1>... (bottom up) and ?levels=<name0>|<name1>...; its GLB
     // nodes carry the level ("L1_walls", "L1_anchor_room_3", "L1_plan_origin").
     const query = new URLSearchParams(location.search);
+    const EMBED = query.get('embed') === '1';
+    document.body.classList.toggle('embed', EMBED);
+    const tellApp = (message) => { try { window.parent.postMessage(message, '*'); } catch {} };
     const buildingId = ((query.get('src') || '').match(/\/api\/buildings\/([^/?]+)\/glb/) || [])[1] || null;
     const levelBps = (query.get('bps') || '').split(',').filter(Boolean);
     const levelNames = (query.get('levels') || '').split('|').filter(Boolean);
@@ -162,7 +170,7 @@
     scene.add(sun);
 
     // Ground grid + an invisible floor plane used as the teleport raycast target.
-    const grid = new THREE.GridHelper(60, 60, 0x3a3f4a, 0x23262d);
+    const grid = new THREE.GridHelper(60, 60, EMBED ? 0xb9c5c1 : 0x3a3f4a, EMBED ? 0xced7d4 : 0x23262d);
     scene.add(grid);
 
     const floorPlane = new THREE.Mesh(
@@ -336,7 +344,39 @@
       const radius = Math.max(_size.x, _size.z, _size.y);
       const dist = radius * 1.4 + 2;
       camera.position.set(dist, dist * 0.8, dist);
+      if (EMBED) {   // fill the window with the house, on a phone too
+        const half = THREE.MathUtils.degToRad(camera.fov / 2);
+        const narrow = Math.min(1, camera.aspect);
+        const away = Math.hypot(_size.x, _size.z) / 2 / Math.sin(Math.atan(Math.tan(half) * narrow)) * 0.88 + 1;
+        controls.target.y = _size.y * 0.3;
+        camera.position.set(0.62, 0.72, 0.62).normalize().multiplyScalar(away).add(controls.target);
+      }
+      flight = null;
       controls.update();
+    }
+
+    // Move the camera there smoothly; a drag or the wheel takes over at once.
+    let flight = null;
+    function flyTo(position, target) {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        camera.position.copy(position); controls.target.copy(target); controls.update(); return;
+      }
+      flight = { from: camera.position.clone(), to: position, look: controls.target.clone(), target, start: performance.now() };
+    }
+    function fly() {
+      if (!flight) return;
+      const t = Math.min(1, (performance.now() - flight.start) / 900), k = 1 - (1 - t) ** 4;
+      camera.position.lerpVectors(flight.from, flight.to, k);
+      controls.target.lerpVectors(flight.look, flight.target, k);
+      if (t === 1) flight = null;
+    }
+    for (const kind of ['pointerdown', 'wheel']) renderer.domElement.addEventListener(kind, () => { flight = null; }, { passive: true });
+    // A raised view into the room at p, from the side the camera is on.
+    function lookInto(p, near = 6, from = null) {
+      const dir = from ? from.clone() : camera.position.clone().sub(p).setY(0);
+      if (dir.lengthSq() < 1e-6) dir.set(1, 0, 1);
+      dir.normalize();
+      flyTo(new THREE.Vector3(p.x + dir.x * near, p.y + near * 1.25, p.z + dir.z * near), new THREE.Vector3(p.x, p.y + 0.8, p.z));
     }
 
     // ---- WebXR: tap-to-teleport --------------------------------------------
@@ -407,7 +447,7 @@
     // ---- In a headset: a sky and open ground outside the windows, instead of
     // the dark workspace the desktop view uses. ------------------------------
     const btnLook = document.getElementById('btnLook'), btnOutdoors = document.getElementById('btnOutdoors');
-    const SKY = new THREE.Color(0xbcd6ea), WORKSPACE = new THREE.Color(0x14161a);
+    const SKY = new THREE.Color(0xbcd6ea), WORKSPACE = new THREE.Color(EMBED ? 0xdfe6e3 : 0x14161a);
     const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 48),
       new THREE.MeshLambertMaterial({ color: 0x8d9a78 }));
     ground.rotation.x = -Math.PI / 2; ground.position.y = -0.02; ground.visible = false;
@@ -799,7 +839,7 @@
       ground.visible = vr && !nature; grid.visible = !vr && !nature;
       // Inside, the ceiling faces down: light it from below too, or it reads black.
       hemi.color.set(nature ? 0xd7e6ff : 0xffffff);
-      hemi.groundColor.set(vr ? 0xb8b2a6 : nature ? 0x7d8566 : 0x30323a);
+      hemi.groundColor.set(vr ? 0xb8b2a6 : nature ? 0x7d8566 : EMBED ? 0x9fa8a4 : 0x30323a);
       sun.color.set(nature ? 0xfff0d8 : 0xffffff);
       btnOutdoors.textContent = `Outdoors: ${nature ? 'on' : 'off'}${outdoorsChoice === null ? ' (auto)' : ''}`;
     }
@@ -932,8 +972,8 @@
       const indoors = presenting();   // under a roof: eyes adapt, lamps are on
       renderer.toneMappingExposure = hq ? (indoors ? 1.15 : 0.85) : 1.0;
       scene.environment = hq ? environmentMap() : null;
-      hemi.intensity = hq ? (indoors ? 0.8 : 0.45) : 0.9;
-      sun.intensity = hq ? (indoors ? 3.2 : 2.2) : 1.4;
+      hemi.intensity = hq ? (indoors ? 0.8 : 0.45) : EMBED && !presenting() ? 1.9 : 0.9;
+      sun.intensity = hq ? (indoors ? 3.2 : 2.2) : EMBED && !presenting() ? 1.7 : 1.4;
       sun.castShadow = hq;
       sun.shadow.mapSize.set(hq ? 4096 : 1024, hq ? 4096 : 1024);
       sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.03;
@@ -1474,12 +1514,7 @@
         // Desktop: a raised "dollhouse" view over the room, coming from where
         // the camera already is, so the room, its doors and any route show.
         playerRig.position.set(0, 0, 0);
-        const dir = camera.position.clone().sub(p).setY(0);
-        if (dir.lengthSq() < 1e-6) dir.set(1, 0, 1);
-        dir.normalize();
-        controls.target.set(p.x, p.y + 0.8, p.z);
-        camera.position.set(p.x + dir.x * 6, p.y + 7.5, p.z + dir.z * 6);
-        controls.update();
+        lookInto(p);
       }
       return true;
     }
@@ -1487,6 +1522,7 @@
       playerRig.position.set(0, 0, 0);
       _box.setFromObject(model || grid); _box.getSize(_size);
       const h = Math.max(_size.x, _size.z) * 1.25 + 3;
+      flight = null;
       camera.position.set(0.001, h, 0.01);
       controls.target.set(0, 0, 0);
       controls.update();
@@ -1501,6 +1537,10 @@
         else if (a.type === 'doors') setAllDoors(!!a.open);
         else if (a.type === 'outdoors') { outdoorsChoice = !!a.on; store(OUT_KEY, a.on ? 'on' : 'off'); applySurroundings(); }
         else if (a.type === 'look') { lookTextured = !!a.textured; store(LOOK_KEY, lookTextured ? 'textured' : 'plain'); applyLook(); }
+        else if (a.type === 'furnish') furnisher?.reload(a.picked, !!a.look);
+        else if (a.type === 'quality') { if (highQuality() !== !!a.high) btnQuality.click(); }
+        else if (a.type === 'light') { if (envReport && envOn !== !!a.on) btnEnv.click(); }
+        else if (a.type === 'floors') { shownUpTo = null; applyLevels(); }
         else if (a.type === 'roof') { if (a.style) setRoofStyle(a.style); roofChoice = !!a.on; applyRoof(); }
         else if (a.type === 'view') { if (a.mode === 'top') topView(); else document.getElementById('btnReset').click(); }
         else if (a.type === 'reload') {
@@ -1525,7 +1565,7 @@
       try {
         const r = await fetch(`/api/voice/${bpId()}/ask`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, ...whereAmI() }),
+          body: JSON.stringify({ text, picked: furnisher?.picked() || null, ...whereAmI() }),
         });
         const body = await r.json();
         if (!r.ok) throw new Error(body.detail || r.statusText);
@@ -1623,9 +1663,21 @@
     });
     renderer.xr.addEventListener('sessionend', () => { panel.visible = false; });
     // The React app can send typed questions here too.
+    let paused = false;            // the 3D view is behind another one: draw nothing
+    window.designer = () => furnisher;   // the app saves and loads designs with it
+    // Called by the app from a click (a browser only allows VR from one).
+    window.enterVR = async () => {
+      if (!('xr' in navigator)) return 'This browser has no VR. Use the headset\'s browser, or Chrome or Edge with a headset connected.';
+      if (!(await navigator.xr.isSessionSupported('immersive-vr').catch(() => false))) {
+        return 'No VR headset found here. Open this page in the headset\'s browser, over HTTPS.';
+      }
+      document.getElementById('VRButton')?.click();
+      return null;
+    };
     let queuedActions = [];
     addEventListener('message', (e) => {
       if (!e.data) return;
+      if (e.data.type === 'spatial-copilot:pause') paused = !!e.data.on;
       if (e.data.type === 'spatial-copilot:ask') ask(String(e.data.text || ''));
       if (e.data.type === 'spatial-copilot:environment') {
         envReport = e.data.report || null;
@@ -1651,7 +1703,7 @@
       roofMeshes: () => Object.values(roofNodes).filter(Boolean).flatMap((n) => {
         const meshes = []; n.traverse((o) => { if (o.isMesh) meshes.push(o); }); return meshes;
       }),
-      roof: btnRoof, resetView: () => document.getElementById('btnReset').click(),
+      embed: EMBED, tellApp, look: (p, front) => { if (!presenting()) lookInto(p, 4.2, front); }, roof: btnRoof, resetView: () => document.getElementById('btnReset').click(),
       planarUVs, restoreRoof: applyLook, highQuality, presenting, shown,
     });
 
@@ -1748,7 +1800,8 @@
 
     // ---- Render loop --------------------------------------------------------
     renderer.setAnimationLoop(() => {
-      if (!simVR) controls.update();
+      if (paused && !renderer.xr.isPresenting) return;
+      if (!simVR) { fly(); controls.update(); }
       updateAim();
       animateDoors();
       draw();

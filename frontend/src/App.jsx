@@ -1,1049 +1,629 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  acceptAssumptions, addLevel, applySuggestion, assistant, assistantAudio, buildingGlbUrl, buildingStatus, correct,
-  createBuilding, editLevel, environment, getFloorplan, glbUrl, llmStatus, review, splitBlueprint,
-  suggestions, undo, uploadBlueprint, uploadIfc,
-} from "./api.js";
-import { LEGEND_GRADIENT, STATUS_CLASS } from "./daylight.js";
+import * as api from "./api.js";
+import Chat from "./Chat.jsx";
+import { lightOptions, understand } from "./commands.js";
+import { CostView } from "./Cost.jsx";
 import PlanView from "./PlanView.jsx";
-import { createListener, speak, voiceStatus } from "./voice.js";
+import Shelf from "./Shelf.jsx";
+import Suggest, { gather } from "./Suggest.jsx";
+import { Details, LightView } from "./Views.jsx";
+import { createListener, speak, stopSpeaking, voiceStatus } from "./voice.js";
 
-const ACCEPT = ".dxf,.ifc,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
+const PLAN_FILES = ".dxf,.ifc,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf";
+const PRODUCT_FILES = ".glb,.png,.jpg,.jpeg,.webp";
+const ACCEPT = { any: `${PLAN_FILES},.glb,.json`, plan: PLAN_FILES, floor: PLAN_FILES.replace(".ifc,", ""),
+                 product: PRODUCT_FILES, design: ".json" };
 
-// What the 3D viewer acts on; all but the first three also open the 3D tab.
-const VIEWER_ACTIONS = ["route", "highlight", "reload",
-  "teleport", "roof", "view", "doors", "outdoors", "look"];
+// Answers that only the 3D view can show; "route" and "highlight" are drawn on the 2D plan too.
+const IN_3D = ["teleport", "roof", "view", "doors", "outdoors", "look", "furnish", "quality"];
+const FOR_VIEWER = [...IN_3D, "route", "highlight", "reload", "light", "floors"];
+
+const NO_IDEA = "There is no such suggestion. Ask with /suggest.";
+const START = ["Open a plan", "Open the example house"];
+const UNITS = { millimet: "mm", centimet: "cm", met: "m", inch: "in", feet: "ft" };
+const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
+const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+let serial = 0;
+const message = (role, body) => ({ id: ++serial, role, ...(typeof body === "string" ? { text: body } : body) });
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const list = (parts) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
 
 export default function App() {
-  const [file, setFile] = useState(null);
-  const [engine, setEngine] = useState("auto");
-  const [ppm, setPpm] = useState("");
-  const [units, setUnits] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [blueprint, setBlueprint] = useState(null); // { id, filename, floorplan }
-  const [tab, setTab] = useState("plan");
-  const [glbVersion, setGlbVersion] = useState(0);
-  const viewerRef = useRef(null);
-  const pendingActions = useRef([]);
-  const [log, setLog] = useState([]);      // the assistant conversation
-  const [here, setHere] = useState(null);  // room the user is in (from teleports)
-  const [building, setBuilding] = useState(null); // several floors: { id, name, levels: [...] }
-  const [level, setLevel] = useState(0);          // the floor being edited / talked to
-  const [env, setEnv] = useState(null);           // the latest daylight + ventilation report
+  const [plan, setPlan] = useState(null);          // { id, filename, floorplan }: the floor being worked on
+  const [building, setBuilding] = useState(null);  // several floors: { id, name, levels }
+  const [level, setLevel] = useState(0);
+  const [env, setEnv] = useState(null);            // the last light and air report
+  const [cost, setCost] = useState(null);          // the last cost estimate, for the whole building
+  const [draft, setDraft] = useState(null);        // the start of a sentence for the chat box
+  const [view, setView] = useState("plan");        // plan | 3d | light | cost | details
+  const [marked, setMarked] = useState({ rooms: [], idea: null });
+  const [here, setHere] = useState(null);          // the room the person is in
+  const [picked, setPicked] = useState(null);      // the piece picked in 3D: { id, name }
+  const [messages, setMessages] = useState(() => [message("app",
+    "Open a floor plan and I will turn it into a house you can walk through, light and furnish. Everything works from here: type it, say it, or pick it from the commands.")]);
+  const [busy, setBusy] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [shelfOpen, setShelfOpen] = useState(false);
+  const [filter, setFilter] = useState({ group: null, text: "" });
+  const [ideas, setIdeas] = useState([]);          // improvements for the plan as it is now
+  const [declined, setDeclined] = useState(() => new Set());
+  const [quiet, setQuiet] = useState(false);       // suggestions put away until asked for
+  const [adding, setAdding] = useState(null);
+  const [library, setLibrary] = useState(0);       // counts changes of the person's own products
+  const [calibrating, setCalibrating] = useState(false);
+  const [over, setOver] = useState(false);
+  const [mic, setMic] = useState({ engine: "none", on: false, heard: "" });
 
-  function post(message) {
-    viewerRef.current?.contentWindow?.postMessage(message, "*");
+  const frame = useRef(null);
+  const ready = useRef(false);        // the 3D view has loaded and listens
+  const waiting = useRef([]);         // messages for it until then
+  const picker = useRef(null);
+  const wanted = useRef("any");       // what the file picker was opened for
+  const lastFile = useRef(null);      // to read the same plan again with another engine or unit
+  const settings = useRef({ engine: "auto", pixelsPerMeter: "", units: "" });
+  const aloud = useRef(recall("speak") === "1");
+  const listener = useRef(null);
+  const input = useRef(null);
+
+  // --- the 3D view -----------------------------------------------------------------
+  const source = building
+    ? `/static/viewer.html?embed=1&src=${encodeURIComponent(api.buildingGlbUrl(building.id))}`
+      + `&name=${encodeURIComponent(building.name)}&bps=${building.levels.map((l) => l.blueprint_id).join(",")}`
+      + `&levels=${encodeURIComponent(building.levels.map((l) => l.name).join("|"))}`
+    : plan && `/static/viewer.html?embed=1&src=${encodeURIComponent(api.glbUrl(plan.id))}&name=${encodeURIComponent(plan.filename)}`;
+
+  function post(data) {
+    if (ready.current) frame.current?.contentWindow?.postMessage(data, "*");
+    else waiting.current.push(data);
+  }
+  const act3d = (actions) => post({ type: "spatial-copilot:actions", actions });
+  useEffect(() => { ready.current = false; waiting.current = []; setPicked(null); }, [source]);
+  useEffect(() => { post({ type: "spatial-copilot:pause", on: view !== "3d" }); }, [view, source]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // --- plans and floors ------------------------------------------------------------
+  function open(p) {
+    setBuilding(null); setLevel(0); setEnv(null); setCost(null); setHere(null); setMarked({ rooms: [], idea: null });
+    setPlan({ id: p.id, filename: p.filename, floorplan: p.floorplan });
+    setIdeas([]); setDeclined(new Set()); setQuiet(false);
+    setView("plan");
+    history.replaceState(null, "", `#plan=${p.id}`);
+  }
+  async function openFloor(b, index, tellViewer = true) {
+    const l = b.levels[index];
+    const floorplan = l.floorplan && b !== building ? l.floorplan : await api.getFloorplan(l.blueprint_id);
+    setPlan({ id: l.blueprint_id, filename: `${b.name} · ${l.name}`, floorplan });
+    setIdeas([]);
+    setLevel(index); setHere(null); setMarked({ rooms: [], idea: null });
+    if (tellViewer) post({ type: "spatial-copilot:level", index });
+    return l.name;
+  }
+  async function openBuilding(b, index = 0) {
+    setBuilding(b); setEnv(null); setCost(null);
+    history.replaceState(null, "", `#building=${b.id}`);
+    await openFloor(b, index, false);
+  }
+  async function refresh(floorplan) {
+    const next = floorplan || await api.getFloorplan(plan.id);
+    setPlan((p) => ({ ...p, floorplan: next }));
+    setMarked({ rooms: [], idea: null });
+  }
+  function changed(floorplan) {     // edited here: both views follow
+    act3d([{ type: "reload" }]);
+    return refresh(floorplan);
   }
 
-  // Show one floor of a building: its blueprint drives the plan, the fixes
-  // and the assistant; the 3D tab keeps showing the whole building.
-  async function openLevel(b, index, tellViewer = true) {
-    const lv = b.levels[index];
-    if (!lv) return;
+  function summary(p) {
+    const fp = p.floorplan, doors = fp.openings.filter((o) => o.kind === "door").length;
+    const parts = [count(fp.rooms.length, "room"), count(doors, "door"), count(fp.openings.length - doors, "window")];
+    if (fp.stairs?.length) parts.push(count(fp.stairs.length, "stair"));
+    const several = fp.warnings.find((w) => w.startsWith("Several floors on one sheet"));
+    const guessed = fp.warnings.some((w) => w.startsWith("Scale uncalibrated"));
+    const unnamed = fp.rooms.filter((r) => !r.label).length;
+    return {
+      text: `${p.filename}: ${list(parts)}.${guessed ? " The scale is estimated, so sizes are too." : ""}${several ? ` ${several}` : ""}`,
+      buttons: [several && { say: "Split into floors" }, { say: "Show the 3D model" }, guessed && { say: "Calibrate the scale" },
+                unnamed > 1 && { say: "Review the plan" }].filter(Boolean),
+    };
+  }
+
+  async function read(file) {
+    if (/\.ifc$/i.test(file.name)) {
+      const b = await api.uploadIfc(file);
+      await openBuilding(b);
+      setView("3d");
+      return `${b.name}: ${count(b.levels.length, "floor")}. ${b.warnings.slice(-2).join(" ")}`;
+    }
+    lastFile.current = file;
+    const p = await api.uploadBlueprint(file, settings.current);
+    open(p);
+    return summary(p);
+  }
+  const again = (what) => (lastFile.current ? read(lastFile.current) : `${what} It is used for the next plan you open.`);
+
+  // --- files -------------------------------------------------------------------------
+  function choose(kind) {
+    wanted.current = kind;
+    picker.current.accept = ACCEPT[kind];
+    picker.current.click();
+  }
+  const ask = (kind, text) => () => { choose(kind); return { text, buttons: [{ label: "Choose a file", run: () => { choose(kind); } }] }; };
+
+  async function take(file, kind) {
+    if (kind === "design" || (kind === "any" && /\.json$/i.test(file.name))) {
+      if (!plan) return "Open a plan first, then load the design into it.";
+      setView("3d");
+      const designer = await designs();
+      return designer.loadFile(file);
+    }
+    if (kind === "floor") {
+      const p = await api.uploadBlueprint(file, settings.current);
+      const b = building ? await api.addLevel(building.id, p.id)
+        : await api.createBuilding(plan.filename.replace(/\.[^.]+$/, ""), [plan.id, p.id]);
+      await openBuilding(b, b.levels.length - 1);
+      setView("3d");
+      return { text: `${b.levels.at(-1).name} added. ${b.warnings.slice(-2).join(" ")}`, buttons: [{ say: "Show all floors" }, { say: "Go downstairs" }] };
+    }
+    const image = /\.(png|jpe?g|webp)$/i.test(file.name);
+    if (kind === "any" && image && plan) {
+      return { text: `Is ${file.name} a floor plan or a product for the house?`,
+               buttons: [{ label: "A floor plan", run: () => read(file) }, { label: "A product", run: () => take(file, "product") }] };
+    }
+    if (kind === "product" || /\.glb$/i.test(file.name)) return added(await api.uploadProduct(file));
+    return read(file);
+  }
+
+  // The furnisher inside the 3D view; it is there once the model has loaded.
+  async function designs() {
+    for (let i = 0; i < 100; i++) {
+      const d = ready.current && frame.current?.contentWindow?.designer?.();
+      if (d?.plans?.size) return d;
+      await new Promise((r) => { setTimeout(r, 100); });
+    }
+    throw new Error("The 3D view did not open.");
+  }
+
+  // --- products ------------------------------------------------------------------------
+  const roomName = (id) => { const r = plan?.floorplan.rooms.find((x) => x.id === id); return r ? (r.label || r.id).toLowerCase() : null; };
+  async function place(what) {
+    const done = await api.addToPlan(plan.id, { room: here, ...what });
+    setLibrary((n) => n + 1);
+    show(done.actions);
+    return done.reply;
+  }
+  function added(p, text = "Added to your products.") {
+    setLibrary((n) => n + 1);
+    const flat = p.kind === "surface";
+    const size = flat ? [p.width_m, p.height_m] : [p.width_m, p.depth_m, p.height_m];
+    const spots = flat
+      ? [here && { label: `Floor of the ${roomName(here)}`, run: () => place({ product: p.id, target: "floor" }) },
+         here && { label: `Walls of the ${roomName(here)}`, run: () => place({ product: p.id, target: "wall" }) },
+         { label: "Every floor", run: () => place({ product: p.id, target: "floor", room: null }) },
+         { label: "Every wall", run: () => place({ product: p.id, target: "wall", room: null }) },
+         { label: "Roof", run: () => place({ product: p.id, target: "roof", room: null }) },
+         { label: "It is furniture", run: async () => added(await api.editProduct(p.id, { kind: "furniture" }), "Changed to furniture.") }]
+      : [{ label: "Place it", run: () => place({ product: p.id }) },
+         p.file === "image" && { label: "It is a material", run: async () => added(await api.editProduct(p.id, { kind: "surface" }), "Changed to a material.") }];
+    return { text, items: [{
+      title: p.name, image: p.file === "image" ? api.productFile(p.id) : null,
+      lines: [`${size.map((v) => Math.round(v * 100)).join(" × ")} cm`,
+              p.size_source === "guess" && `The size is a guess. Correct it like this: ${p.name.toLowerCase()} is ${flat ? "30 x 30 cm" : "180 cm wide"}`],
+      buttons: plan ? spots.filter(Boolean) : [],
+    }] };
+  }
+
+  // --- answers -----------------------------------------------------------------------------
+  function show(actions = []) {
+    for (const a of actions) {
+      if (a.type === "teleport") setHere(a.room);
+      if (a.type === "route" || a.type === "highlight") setMarked({ rooms: a.rooms || [], idea: null });
+      if (a.type === "catalogue") { setFilter({ group: a.group || null, text: a.text || "" }); setShelfOpen(true); }
+    }
+    const forViewer = actions.filter((a) => FOR_VIEWER.includes(a.type));
+    if (forViewer.length) act3d(forViewer);
+    if (actions.some((a) => IN_3D.includes(a.type))) setView("3d");
+  }
+
+  function priced(answer) {       // a reply about the cost, with its table
+    const r = answer.result;
+    if (!r) return answer.reply;
+    setCost(r);
+    return { text: answer.reply, cost: r, buttons: [
+      { label: "Every item", run: DO.costTable },
+      !r.settings.district && { say: "Use my location" },
+      { label: r.transport.given ? "Change transport" : "Add transport", fill: "Transport is " },
+      { label: "Change labour", fill: "Labour is " },
+    ].filter(Boolean) };
+  }
+  function say(body, loud = false) {
+    if (!body) return;
+    const m = message("app", body);
+    setMessages((l) => [...l.slice(-80), m]);
+    if ((loud || aloud.current) && m.text) speak(m.text);
+  }
+  async function run(work, loud = false) {
+    setBusy((n) => n + 1);
     try {
-      const floorplan = lv.floorplan || await getFloorplan(lv.blueprint_id);
-      setBlueprint({ id: lv.blueprint_id, filename: `${b.name} · ${lv.name}`, floorplan, confirmed: false });
-      setLevel(index);
-      setHere(null);
-      if (tellViewer) post({ type: "spatial-copilot:level", index });
+      say(await work(), loud);
     } catch (e) {
-      setError(e.message);
+      say({ text: e.message, bad: true }, loud);
+    } finally {
+      setBusy((n) => n - 1);
     }
   }
 
-  function onBuilding(b, index = 0) {
-    setBuilding(b);
-    setEnv(null);
-    setGlbVersion((v) => v + 1);
-    openLevel(b, index, false);
+  function send(text, loud = false) {
+    setMessages((l) => [...l.slice(-80), message("me", text)]);
+    const u = understand(text);
+    run(async () => {
+      if (!plan && (!u || u.plan)) return { text: "That needs a plan first.", buttons: START.map((s) => ({ say: s })) };
+      if (u) return DO[u.act](u.groups);
+      const answer = await api.assistant(plan.id, text, { room: here, picked: picked?.id || null });
+      if (answer.here) setHere(answer.here);
+      if (answer.changed) await refresh();
+      show(answer.actions);
+      return answer.intent === "cost" ? priced(answer) : answer.reply;
+    }, loud);
   }
 
-  function onEnv(report) {
-    setEnv(report);
-    post({ type: "spatial-copilot:environment", report });
-    if (tab !== "3d") setTab("light");
+  // --- suggestions ----------------------------------------------------------------------------
+  const suggested = plan ? gather(ideas, plan.floorplan, declined) : [];
+  useEffect(() => {      // the plan is new or was changed: the old ones no longer hold
+    if (!plan) return undefined;
+    let current = true;
+    api.suggestions(plan.id).then((r) => { if (current) setIdeas(r.suggestions); }).catch(() => { if (current) setIdeas([]); });
+    return () => { current = false; };
+  }, [plan?.id, plan?.floorplan]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {      // the cost follows the plan too
+    if (!cost) return undefined;
+    let current = true;
+    api.cost(plan.id).then((r) => { if (current) setCost(r); }).catch(() => {});
+    return () => { current = false; };
+  }, [plan?.floorplan, building?.levels]); // eslint-disable-line react-hooks/exhaustive-deps
+  const apply = (s) => (s.idea ? api.applySuggestion(plan.id, s.idea.id) : api.acceptAssumptions(plan.id, [s.index]));
+  async function accept(s) {
+    if (!s) return NO_IDEA;
+    await changed((await apply(s)).floorplan);
+    return { text: `Done: ${s.title}.`, buttons: [{ say: "Undo" }] };
   }
-
-  function sendToViewer(actions) {
-    const frame = viewerRef.current?.contentWindow;
-    if (frame) frame.postMessage({ type: "spatial-copilot:actions", actions }, "*");
-    else pendingActions.current.push(...actions);
+  function decline(s) {
+    if (!s) return NO_IDEA;
+    setDeclined((d) => new Set([...d, s.key]));
+    setMarked({ rooms: [], idea: null });
+    return `Declined: ${s.title}.`;
   }
+  function look(s) { setMarked({ rooms: s.rooms, idea: s.idea || s }); setView("plan"); }
 
-  async function refreshFloorplan() {
-    if (!blueprint) return;
-    try {
-      const floorplan = await getFloorplan(blueprint.id);
-      setBlueprint((b) => ({ ...b, floorplan }));
-    } catch (e) {
-      setError(e.message);
-    }
-  }
+  // --- the commands done in this app: names as in commands.js --------------------------------
+  const floorAt = (g) => {
+    const n = building.levels.length;
+    if (g.up) return level + 1;
+    if (g.down) return level - 1;
+    if (g.name) return { ground: 0, first: 1, second: 2, third: 3, top: n - 1 }[g.name];
+    return Number(g.n);
+  };
+  const edited = async (changes, text) => {
+    const b = await api.editLevel(building.id, level, changes);
+    setBuilding((old) => ({ ...old, levels: old.levels.map((l, i) => ({ ...l, ...b.levels[i], floorplan: undefined })), warnings: b.warnings }));
+    act3d([{ type: "reload" }]);
+    return text;
+  };
+  const oneFloor = { text: "This plan has one floor.", buttons: [{ say: "Add a floor above" }] };
 
-  // One answer from the assistant (asked here or inside the 3D viewer).
-  function onAnswer(answer, fromViewer = false) {
-    setLog((l) => [...l.slice(-30), answer]);
-    if (answer.here) setHere(answer.here);
-    const teleport = answer.actions.find((a) => a.type === "teleport");
-    if (teleport) setHere(teleport.room);
-    const route = answer.actions.find((a) => a.type === "route");
-    const marked = answer.actions.find((a) => a.type === "highlight");
-    if (route || marked) setBlueprint((b) => ({ ...b, route: route ? route.rooms : marked.rooms, idea: null }));
-    if (answer.changed) {
-      refreshFloorplan();
-      if (!fromViewer && tab !== "3d") setGlbVersion((v) => v + 1);
-    }
-    if (fromViewer) return;
-    const view = answer.actions.filter((a) => VIEWER_ACTIONS.includes(a.type));
-    if (tab === "3d") sendToViewer(view);
-    else if (answer.actions.some((a) => VIEWER_ACTIONS.slice(3).includes(a.type))) {
-      pendingActions.current = view;
-      setTab("3d");
-    }
-  }
-
-  useEffect(() => {
-    function onMessage(event) {
-      const data = event.data || {};
-      if (data.type === "spatial-copilot:answer" && data.answer) onAnswer(data.answer, true);
-      if (data.type === "spatial-copilot:level" && building && data.index !== level) {
-        openLevel(building, Number(data.index) || 0, false);
+  const DO = {
+    menu: () => { setMenuOpen(true); return "Pick one, or say it in your own words."; },
+    pickPlan: ask("plan", "Choose a DXF, an image, a PDF or an IFC file. You can also drop it on the plan."),
+    pickFloor: ask("floor", "Choose the plan of the floor above. Its stairs are lined up with this one."),
+    pickProduct: ask("product", "Choose a photo or a .glb file of the product. A link to it works too: paste it here."),
+    loadDesign: ask("design", "Choose the design file you saved."),
+    example: async () => { lastFile.current = null; const p = await api.exampleHouse(); open(p); return summary(p); },
+    view2d: () => { setView("plan"); return "The 2D plan."; },
+    view3d: () => { setView("3d"); return "The 3D model. Drag to turn it, scroll to come closer."; },
+    viewDetails: () => { setView("details"); return "Every room, door and window that was read."; },
+    vr: async () => { setView("3d"); return (await frame.current?.contentWindow?.enterVR?.()) || "Put the headset on."; },
+    quality: ({ q }) => { const high = /high|best/.test(q); show([{ type: "quality", high }]); return high ? "High quality. If it gets slow, say standard quality." : "Standard quality."; },
+    labels: async () => {
+      const r = await api.readLabels(plan.id);
+      await changed(r.floorplan);
+      return r.labelled ? `Named ${count(r.labelled, "room")} from the image; ${r.unlabelled} still without a name.` : "I found no room names in the image.";
+    },
+    review: async () => {
+      const r = await api.review(plan.id, true);
+      await changed(r.floorplan);
+      setQuiet(false);
+      return {
+        text: `${r.source === "llm" ? "The language model" : "By simple rules, I"} named ${count(r.applied, "room")}; ${r.suggestions ? `${count(r.suggestions, "suggestion")} to decide on, at the top left` : "nothing else to check"}. ${r.notes.join(" ")}`,
+        buttons: r.applied ? [{ say: "Undo" }] : [],
+      };
+    },
+    suggest: async () => {
+      setDeclined(new Set()); setQuiet(false);
+      const fresh = await api.suggestions(plan.id);
+      setIdeas(fresh.suggestions);
+      const r = await api.review(plan.id, false);     // the model's doubts, without changing anything
+      setPlan((p) => ({ ...p, floorplan: r.floorplan }));
+      const all = gather(fresh.suggestions, r.floorplan, new Set());
+      if (!all.length) return ["Nothing to suggest: windows, doors and neighbours look fine.", ...fresh.notes.filter((n) => !n.startsWith("Nothing")), ...r.notes].join(" ");
+      return ["They are at the top left:", all.map((s, i) => `\n${i + 1}. ${s.title}`).join(""), "\nRules of thumb, not a building code check.", ...r.notes].join(" ");
+    },
+    accept: ({ n }) => accept(suggested[Number(n || 1) - 1]),
+    decline: ({ n }) => decline(suggested[Number(n || 1) - 1]),
+    acceptAll: async () => {
+      const done = [];
+      let fp = plan.floorplan;
+      const doubts = suggested.filter((s) => !s.idea);
+      if (doubts.length) {                // together: their numbers are those of the plan as it is now
+        fp = (await api.acceptAssumptions(plan.id, doubts.map((s) => s.index))).floorplan;
+        done.push(...doubts.map((s) => s.title.replace(/\?$/, "")));
       }
+      for (const s of suggested.filter((x) => x.idea)) {   // each one changes the plan, so look the next one up again
+        const now = gather((await api.suggestions(plan.id)).suggestions, null, declined).find((x) => x.key === s.key);
+        if (now) { fp = (await apply(now)).floorplan; done.push(s.title); }
+      }
+      if (!done.length) return "There is nothing to accept.";
+      await changed(fp);
+      return `Done: ${done.join("; ")}. Undo takes back one step at a time.`;
+    },
+    declineAll: () => { setDeclined(new Set([...declined, ...suggested.map((s) => s.key)])); setMarked({ rooms: [], idea: null }); return "Declined. Ask with /suggest any time."; },
+    showIdea: ({ n }) => { const s = suggested[Number(n || 1) - 1]; if (!s) return NO_IDEA; look(s); return s.change; },
+    calibrate: () => {
+      if (plan.floorplan.source_format !== "raster") return "This file already has real sizes; only images need it.";
+      setCalibrating(true);
+      return "Click both ends of a length you know, type the length and apply.";
+    },
+    ppm: async ({ n }) => {
+      settings.current.pixelsPerMeter = n;
+      if (plan.floorplan.source_format !== "raster") return "This file already has real sizes; only images need it.";
+      const p = await api.setScale(plan.id, Number(n));
+      await changed(p.floorplan);
+      return `Scale set to ${n} pixels per metre.`;
+    },
+    engine: ({ engine }) => {
+      settings.current.engine = { automatic: "auto", trained: "yolo" }[engine] || engine;
+      return again(`Engine: ${settings.current.engine}.`);
+    },
+    units: ({ unit }) => {
+      const key = Object.keys(UNITS).find((k) => unit.startsWith(k));
+      settings.current.units = key ? UNITS[key] : unit;
+      return again(`Drawing units: ${settings.current.units}.`);
+    },
+    download: () => {
+      const a = document.createElement("a");
+      a.href = building ? api.buildingGlbUrl(building.id) : api.glbUrl(plan.id);
+      a.download = `${(building?.name || plan.filename).replace(/\.[^.]+$/, "")}.glb`;
+      a.click();
+      return "Downloading the 3D file.";
+    },
+    reload: async () => { await changed(); return "Reloaded."; },
+    light: async ({ rest }) => {
+      const options = lightOptions(rest || "");
+      const report = building ? await api.environment("building", building.id, options) : await api.environment("blueprint", plan.id, options);
+      setEnv(report);
+      post({ type: "spatial-copilot:environment", report });
+      setView((v) => (v === "3d" ? v : "light"));
+      const bad = report.findings.filter((f) => f.severity === "warning");
+      return {
+        text: `${report.engine === "radiance" ? "Ray traced with Radiance" : "Worked out with daylight formulas"} for a ${options.climate.replace("_", " ")} climate. ${bad.length ? `${count(bad.length, "problem")}:` : "No problems found."}`,
+        items: bad.slice(0, 6).map((f) => ({ title: f.message })),
+        buttons: [{ say: "Which rooms are dark" }, { say: "Hide the light map" }],
+      };
+    },
+    lightMap: async ({ v }) => {
+      if (v === "hide") { act3d([{ type: "light", on: false }]); setView((now) => (now === "light" ? "plan" : now)); return "Light map hidden."; }
+      if (!env) return DO.light({});
+      act3d([{ type: "light", on: true }]);
+      setView((now) => (now === "3d" ? now : "light"));
+      return "Light map on. Blue is dim, orange is bright.";
+    },
+    costTable: async () => { if (!cost) setCost(await api.cost(plan.id)); setView("cost"); return "Every item. Labour and transport charges may vary."; },
+    gps: async () => {
+      if (!window.isSecureContext || !navigator.geolocation) {
+        return { text: "The browser only gives the location on this computer (localhost) or over https. Tell me the district instead.", buttons: [{ label: "Name the place", fill: "The site is in " }] };
+      }
+      const at = await new Promise((done, failed) => { navigator.geolocation.getCurrentPosition(done, failed, { timeout: 15000, maximumAge: 600000 }); })
+        .catch((e) => (e.code === 1 ? "The location is blocked. Allow it for this page in the browser" : "The location could not be found"));
+      if (typeof at === "string") return { text: `${at}, or tell me the district.`, buttons: [{ label: "Name the place", fill: "The site is in " }] };
+      return priced(await api.costHere(plan.id, at.coords.latitude, at.coords.longitude));
+    },
+    split: async () => {
+      const b = await api.splitBlueprint(plan.id);
+      await openBuilding(b);
+      setView("3d");
+      return `${count(b.levels.length, "floor")}: ${b.levels.map((l) => l.name).join(", ")}. ${b.warnings.slice(-1).join("")}`;
+    },
+    floor: async (g) => {
+      if (!building) return oneFloor;
+      const i = floorAt(g);
+      if (!building.levels[i]) return `There is no such floor. Floors: ${building.levels.map((l, n) => `${n} ${l.name}`).join(", ")}.`;
+      return `${await openFloor(building, i)}.`;
+    },
+    allFloors: () => { if (!building) return oneFloor; act3d([{ type: "floors" }]); setView("3d"); return "All floors."; },
+    floorHeight: ({ n }) => (building ? edited({ height_m: Number(n) }, `${building.levels[level].name} is now ${n} m high, floor to floor.`) : oneFloor),
+    shiftFloor: ({ dir, n, u }) => {
+      if (!building) return oneFloor;
+      const by = Number(n) * (u === "cm" ? 0.01 : 1), at = building.levels[level].offset;
+      const [dx, dy] = { left: [-by, 0], right: [by, 0], up: [0, by], down: [0, -by] }[dir];
+      return edited({ offset_x: at.x + dx, offset_y: at.y + dy }, `${building.levels[level].name} moved ${n} ${u} ${dir}.`);
+    },
+    bar: ({ v }) => { const on = /show|open/.test(v); setShelfOpen(on); return on ? "Click a piece to place it." : "Furniture closed."; },
+    saveDesign: async () => { (await designs()).download(); return "Saved as house-design.json. Load it again any time."; },
+    link: async ({ url }) => added(await api.productFromLink(url)),
+    speakOn: () => { aloud.current = true; remember("speak", "1"); return "I will read my replies aloud."; },
+    speakOff: () => { aloud.current = false; remember("speak", "0"); stopSpeaking(); return "Quiet now."; },
+    clear: () => { setMessages([]); return "Cleared."; },
+    status: async () => {
+      const [llm, voice, engines] = await Promise.all([api.llmStatus(), voiceStatus(), api.buildingStatus()]);
+      return { text: "Running on this computer:", items: [
+        { title: `Language model: ${llm.enabled && llm.reachable ? llm.model : "off"}`, lines: [!(llm.enabled && llm.reachable) && (llm.last_error || "Start Ollama. Plain rules are used until then.")] },
+        { title: `Speech: ${{ whisper: `Whisper (${voice.model})`, browser: "the browser's own", none: "not available" }[voice.engine]}`, lines: [voice.engine !== "whisper" && voice.hint] },
+        { title: `Light engine: ${engines.radiance?.available ? "Radiance" : "daylight formulas"}`, lines: [!engines.radiance?.available && "pip install pyradiance for ray tracing."] },
+      ] };
+    },
+  };
+
+  // --- things that happen by themselves ----------------------------------------------------
+  useEffect(() => {
+    function onMessage(e) {
+      const d = e.data || {};
+      if (e.origin !== window.location.origin) return;
+      if (d.type === "spatial-copilot:answer" && d.answer) {   // asked by voice inside VR
+        setMessages((l) => [...l.slice(-80), message("me", d.answer.text), message("app", d.answer.reply)]);
+        if (d.answer.changed) refresh().catch(() => {});
+        const spot = d.answer.actions.find((a) => a.type === "teleport");
+        if (spot || d.answer.here) setHere(spot?.room || d.answer.here);
+      }
+      if (d.type === "spatial-copilot:level" && building && d.index !== level) openFloor(building, Number(d.index) || 0, false).catch(() => {});
+      if (d.type === "spatial-copilot:picked") setPicked(d.item);
+      if (d.type === "spatial-copilot:say") say({ text: d.text, bad: true });
+      if (d.type === "spatial-copilot:calibrated") run(async () => { await changed(); return "Scale corrected. Sizes are now real."; });
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   });
 
-  const isDxf = file?.name.toLowerCase().endsWith(".dxf");
-  const isIfc = file?.name.toLowerCase().endsWith(".ifc");
-
-  async function onUpload(event) {
-    event.preventDefault();
-    if (!file) return;
-    setBusy(true);
-    setError("");
-    try {
-      setEnv(null);
-      if (isIfc) {
-        const b = await uploadIfc(file);
-        setLog([]);
-        setTab("3d");
-        onBuilding(b, 0);
-        return;
-      }
-      const result = await uploadBlueprint(file, { engine, pixelsPerMeter: ppm, units });
-      setBuilding(null);
-      setLevel(0);
-      setBlueprint({ id: result.id, filename: result.filename, floorplan: result.floorplan, confirmed: false });
-      setLog([]);
-      setHere(null);
-      setTab("plan");
-      setGlbVersion((v) => v + 1);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function onReload() {
-    // Picks up changes made elsewhere (e.g. scale calibration in its own page).
-    if (!blueprint) return;
-    try {
-      const floorplan = await getFloorplan(blueprint.id);
-      setBlueprint({ ...blueprint, floorplan });
-      setGlbVersion((v) => v + 1);
-    } catch (e) {
-      setError(e.message);
-    }
-  }
-
-  return (
-    <div className="app">
-      <header className="topbar">
-        <h1>Spatial Copilot</h1>
-        <span className="subtitle">Blueprint → walls, doors, windows, rooms → 3D</span>
-        <nav>
-          <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
-        </nav>
-      </header>
-
-      <aside className="sidebar">
-        <form className="card" onSubmit={onUpload}>
-          <h2>1 · Upload a plan</h2>
-          <DropZone file={file} onFile={setFile} />
-
-          {file && !isDxf && !isIfc && (
-            <>
-              <label>
-                Engine
-                <select value={engine} onChange={(e) => setEngine(e.target.value)}>
-                  <option value="auto">Auto (trained model if present)</option>
-                  <option value="yolo">YOLO model</option>
-                  <option value="opencv">OpenCV (no model)</option>
-                </select>
-              </label>
-              <label>
-                Pixels per metre <span className="hint">optional — leave empty to estimate</span>
-                <input type="number" min="1" step="any" value={ppm}
-                       onChange={(e) => setPpm(e.target.value)} placeholder="e.g. 50" />
-              </label>
-            </>
-          )}
-          {file && isDxf && (
-            <label>
-              Drawing units <span className="hint">only if the file's own units are wrong</span>
-              <select value={units} onChange={(e) => setUnits(e.target.value)}>
-                <option value="">From the file</option>
-                <option value="mm">millimetres</option>
-                <option value="cm">centimetres</option>
-                <option value="m">metres</option>
-                <option value="in">inches</option>
-                <option value="ft">feet</option>
-              </select>
-            </label>
-          )}
-
-          <button type="submit" className="primary" disabled={!file || busy}>
-            {busy ? "Processing…" : "Process plan"}
-          </button>
-          {error && <p className="error">{error}</p>}
-        </form>
-
-        {blueprint && (
-          <Summary blueprint={blueprint} onReload={onReload} building={building}
-                   onSplit={async () => {
-                     try { onBuilding(await splitBlueprint(blueprint.id), 0); setTab("3d"); }
-                     catch (e) { setError(e.message); }
-                   }} />
-        )}
-        {blueprint && (
-          <FloorsCard blueprint={blueprint} building={building} level={level}
-                      upload={(f) => uploadBlueprint(f, { engine, pixelsPerMeter: ppm, units })}
-                      onBuilding={onBuilding} onOpen={(i) => openLevel(building, i)} />
-        )}
-        {blueprint && (
-          <FixPanel
-            blueprint={blueprint}
-            onChange={(floorplan) => {
-              setBlueprint((b) => ({ ...b, floorplan, route: [], idea: null }));
-              setGlbVersion((v) => v + 1);
-            }}
-          />
-        )}
-        {blueprint && (
-          <ImprovePanel
-            key={`improve-${blueprint.id}`}
-            blueprint={blueprint}
-            onShow={(s) => {
-              setBlueprint((b) => ({ ...b, route: s?.rooms || [], idea: s }));
-              if (s) setTab("plan");
-            }}
-            onChange={(floorplan) => {
-              setBlueprint((b) => ({ ...b, floorplan, route: [], idea: null }));
-              setGlbVersion((v) => v + 1);
-            }}
-          />
-        )}
-        {blueprint && (
-          <LightPanel key={building?.id || blueprint.id} blueprint={blueprint} building={building}
-                      env={env} onEnv={onEnv} />
-        )}
-        {blueprint && (
-          <AssistantPanel blueprint={blueprint} log={log} here={here} onAnswer={onAnswer} />
-        )}
-      </aside>
-
-      <main className="main">
-        {!blueprint ? (
-          <div className="empty">
-            <p>Upload a DXF, image or PDF floor plan to see its walls, doors, windows and rooms.</p>
-            <p className="hint">Doors are drawn green and windows blue; open the 3D tab to walk through it.</p>
-          </div>
-        ) : (
-          <>
-            <div className="tabs">
-              {[["plan", "2D plan"], ["3d", building ? "3D building" : "3D model"],
-                ...(env ? [["light", "Light & air"]] : []), ["details", "Details"]].map(([key, label]) => (
-                <button key={key} className={tab === key ? "tab tab--on" : "tab"} onClick={() => setTab(key)}>
-                  {label}
-                </button>
-              ))}
-              <span className="filename">{blueprint.filename}</span>
-            </div>
-            {tab === "plan" && <PlanView floorplan={blueprint.floorplan} highlight={blueprint.route || []}
-                                            idea={blueprint.idea} />}
-            {tab === "light" && env && (
-              <LightView env={env} floorplan={blueprint.floorplan} building={building} level={level}
-                         onLevel={(i) => openLevel(building, i)} />
-            )}
-            {tab === "3d" && (
-              <div className="viewer">
-                <iframe
-                  key={glbVersion}
-                  ref={viewerRef}
-                  allow="microphone; xr-spatial-tracking; fullscreen"
-                  onLoad={() => {
-                    if (building) post({ type: "spatial-copilot:level", index: level });
-                    if (env) post({ type: "spatial-copilot:environment", report: env });
-                    if (pendingActions.current.length) {
-                      sendToViewer(pendingActions.current);
-                      pendingActions.current = [];
-                    }
-                  }}
-                  title="3D model"
-                  src={building
-                    ? `/static/viewer.html?src=${encodeURIComponent(buildingGlbUrl(building.id))}` +
-                      `&name=${encodeURIComponent(building.name)}` +
-                      `&bps=${building.levels.map((l) => l.blueprint_id).join(",")}` +
-                      `&levels=${encodeURIComponent(building.levels.map((l) => l.name).join("|"))}`
-                    : `/static/viewer.html?src=${encodeURIComponent(glbUrl(blueprint.id))}&name=${encodeURIComponent(blueprint.filename)}`}
-                />
-              </div>
-            )}
-            {tab === "details" && <Details floorplan={blueprint.floorplan} />}
-          </>
-        )}
-      </main>
-    </div>
-  );
-}
-
-function DropZone({ file, onFile }) {
-  const input = useRef(null);
-  const [over, setOver] = useState(false);
-  return (
-    <div
-      className={`drop ${over ? "drop--over" : ""}`}
-      onClick={() => input.current?.click()}
-      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setOver(false);
-        if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]);
-      }}
-    >
-      <input ref={input} type="file" accept={ACCEPT} hidden
-             onChange={(e) => e.target.files[0] && onFile(e.target.files[0])} />
-      {file ? (
-        <>
-          <strong>{file.name}</strong>
-          <span className="hint">{(file.size / 1024).toFixed(0)} KB · click to change</span>
-        </>
-      ) : (
-        <>
-          <strong>Drop a file here</strong>
-          <span className="hint">or click to browse · DXF, PNG, JPG, PDF, or IFC (whole building)</span>
-        </>
-      )}
-    </div>
-  );
-}
-
-function Summary({ blueprint, onReload, building, onSplit }) {
-  const fp = blueprint.floorplan;
-  const several = !building && fp.warnings.find((w) => w.startsWith("Several floors on one sheet"));
-  const doors = fp.openings.filter((o) => o.kind === "door").length;
-  const windows = fp.openings.length - doors;
-  const uncalibrated = fp.warnings.some((w) => w.startsWith("Scale uncalibrated"));
-  return (
-    <div className="card">
-      <h2>2 · Check the result</h2>
-      <div className="stats">
-        <Stat label="Rooms" value={fp.rooms.length} />
-        <Stat label="Doors" value={doors} className="stat--door" />
-        <Stat label="Windows" value={windows} className="stat--window" />
-        <Stat label="Walls" value={fp.walls.length} />
-      </div>
-      {uncalibrated && (
-        <p className="warn">
-          Scale is estimated. For true sizes, calibrate it against a known dimension.
-        </p>
-      )}
-      {several && (
-        <div className="warn">
-          {several} <button type="button" className="primary" onClick={onSplit}>Split into floors</button>
-        </div>
-      )}
-      <div className="row">
-        {fp.source_format === "raster" && (
-          <a className="button" href={`/static/calibrate.html?id=${blueprint.id}`} target="_blank" rel="noreferrer">
-            Calibrate scale
-          </a>
-        )}
-        <button type="button" onClick={onReload}>Reload</button>
-        <a className="button" href={glbUrl(blueprint.id)} download={`${blueprint.filename}.glb`}>Download GLB</a>
-      </div>
-    </div>
-  );
-}
-
-function Stat({ label, value, className = "" }) {
-  return (
-    <div className={`stat ${className}`}>
-      <span className="stat-value">{value}</span>
-      <span className="stat-label">{label}</span>
-    </div>
-  );
-}
-
-function FixPanel({ blueprint, onChange }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
-  const [reply, setReply] = useState(null); // { understood, notes, by } or { review, notes }
-  const [status, setStatus] = useState(null);
-  const fp = blueprint.floorplan;
-  const assumptions = fp.assumptions || [];
-
-  useEffect(() => {
-    llmStatus().then(setStatus).catch(() => setStatus(null));
-  }, []);
-
-  async function act(kind, fn) {
-    setBusy(kind);
-    setError("");
-    try {
-      const result = await fn();
-      onChange(result.floorplan);
-      return result;
-    } catch (e) {
-      setError(e.message);
-      return null;
-    } finally {
-      setBusy("");
-    }
-  }
-
-  async function submit(event) {
-    event.preventDefault();
-    if (!text.trim()) return;
-    const result = await act("fix", () => correct(blueprint.id, text));
-    if (result) {
-      setReply({ understood: result.understood, notes: result.notes, by: result.interpreted_by });
-      setText("");
-    }
-  }
-
-  async function runReview() {
-    const result = await act("review", () => review(blueprint.id));
-    if (result) setReply({ review: result, notes: result.notes });
-  }
-
-  const unnamed = fp.rooms.find((r) => !r.label);
-  const examples = [
-    unnamed ? `${unnamed.id} is the sauna` : null,
-    fp.rooms.length >= 2 ? `${fp.rooms[0].id} and ${fp.rooms[1].id} are one room` : null,
-    fp.stairs?.length ? "stair 0 is a chimney" : null,
-    fp.openings.length ? "opening 0 is a door" : null,
-  ].filter(Boolean);
-
-  const llmOn = status?.enabled && status?.reachable;
-  return (
-    <form className="card" onSubmit={submit}>
-      <h2>3 · Correct it</h2>
-      <p className="fix-status">
-        <i className={`dot ${llmOn ? "dot--on" : status?.enabled ? "dot--off" : ""}`} />
-        {llmOn
-          ? <>LLM <b>{status.model}</b> reads your corrections and reviews the plan.</>
-          : status?.enabled
-            ? <>LLM is on but not ready ({status.last_error || `not reachable at ${status.url}`}); plain rules are used.</>
-            : <>No LLM: {status?.last_error || "start Ollama and reload"}. Plain rules read your corrections.</>}
-      </p>
-      <textarea
-        className="fix-input"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) submit(e); }}
-        placeholder="Tell it what is wrong, e.g. room 3 is the sauna; the stair in the WC is a bench"
-      />
-      <div className="row">
-        <button type="submit" className="primary" disabled={!!busy || !text.trim()}>
-          {busy === "fix" ? "Applying…" : "Apply"}
-        </button>
-        <button type="button" disabled={!!busy} onClick={runReview}
-                title="Let the LLM (or rules) name rooms and flag doubtful detections">
-          {busy === "review" ? "Reviewing… (≈1 min on CPU)" : "AI review"}
-        </button>
-        <button type="button" disabled={!!busy || !(fp.corrections?.length || assumptions.length)}
-                onClick={() => act("undo", () => undo(blueprint.id)).then((r) => r && setReply(null))}>
-          Undo
-        </button>
-      </div>
-      {examples.length > 0 && !reply && (
-        <div className="chips">
-          {examples.map((q) => (
-            <button type="button" key={q} className="chip" onClick={() => setText(q)}>{q}</button>
-          ))}
-        </div>
-      )}
-      {error && <p className="error">{error}</p>}
-      {reply?.understood && (
-        <>
-          <p className="source">Understood ({reply.by === "llm" ? "LLM" : reply.by}):</p>
-          <ul className="understood">{reply.understood.map((u, i) => <li key={i}>{u}</li>)}</ul>
-        </>
-      )}
-      {reply?.review && (
-        <p className="source">
-          Review by {reply.review.source === "llm" ? "the LLM" : "rules"}: {reply.review.applied} room
-          name{reply.review.applied === 1 ? "" : "s"} assumed, {reply.review.suggestions} to check.
-        </p>
-      )}
-      {reply?.notes?.length > 0 && (
-        <ul className="notes">{reply.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
-      )}
-      {assumptions.length > 0 && (
-        <ul className="assumptions">
-          {assumptions.map((a, i) => (
-            <li key={i}>
-              <span className="what">
-                <b>{a.target}</b>: {a.claim}
-                {a.reason && <span className="why">{a.reason}</span>}
-              </span>
-              <span className="pill" title={`${a.source}, confidence ${a.confidence}`}>
-                {Math.round(a.confidence * 100)}%
-              </span>
-              {a.applied
-                ? <span className="pill pill--applied">assumed</span>
-                : a.op && (
-                  <button type="button" disabled={!!busy}
-                          onClick={() => act("accept", () => acceptAssumptions(blueprint.id, [i]))}>
-                    Accept
-                  </button>
-                )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </form>
-  );
-}
-
-// Ideas that keep the walls: swap two rooms, add a window or door, move a door.
-function ImprovePanel({ blueprint, onShow, onChange }) {
-  const [found, setFound] = useState(null); // { suggestions, notes }
-  const [shown, setShown] = useState(null);
-  const [applied, setApplied] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const fp = blueprint.floorplan;
-
-  // The plan changed (here or by a correction): the old list no longer holds.
-  useEffect(() => {
-    if (found) suggestions(blueprint.id).then(setFound).catch((e) => setError(e.message));
-    setShown(null);
-  }, [fp]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  async function act(fn) {
-    setBusy(true);
-    setError("");
-    try { await fn(); } catch (e) { setError(e.message); } finally { setBusy(false); }
-  }
-
-  function show(s) {
-    const next = shown === s.id ? null : s;
-    setShown(next?.id || null);
-    onShow(next);
-  }
-
-  return (
-    <div className="card">
-      <h2>Improve the plan</h2>
-      <p className="hint">Small changes only: the walls stay where they are. Rules of thumb, not a code
-        check; ask an architect before building.</p>
-      <div className="row">
-        <button type="button" className="primary" disabled={busy}
-                onClick={() => act(async () => { setApplied(false); setFound(await suggestions(blueprint.id)); })}>
-          {busy ? "Working…" : found ? "Check again" : "Suggest improvements"}
-        </button>
-        {applied && (
-          <button type="button" disabled={busy} onClick={() => act(async () => {
-            onChange((await undo(blueprint.id)).floorplan); setApplied(false);
-          })}>Undo last</button>
-        )}
-      </div>
-      {error && <p className="error">{error}</p>}
-      {found?.suggestions.length > 0 && (
-        <ul className="ideas">
-          {found.suggestions.map((s) => (
-            <li key={s.id} className={shown === s.id ? "idea idea--on" : "idea"}>
-              <b>{s.title}</b>
-              <span className="why">{s.why}</span>
-              <span>{s.change}</span>
-              <div className="row">
-                <button type="button" onClick={() => show(s)}>{shown === s.id ? "Hide" : "Show on plan"}</button>
-                <button type="button" disabled={busy} onClick={() => act(async () => {
-                  onChange((await applySuggestion(blueprint.id, s.id)).floorplan); setApplied(true);
-                })}>Apply</button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {found?.notes.length > 0 && <ul className="notes">{found.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
-    </div>
-  );
-}
-
-function AssistantPanel({ blueprint, log, here, onAnswer }) {
-  const [text, setText] = useState("");
-  const [status, setStatus] = useState({ engine: "none" });
-  const [listening, setListening] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [heard, setHeard] = useState("");
-  const [error, setError] = useState("");
-  const [voiceOn, setVoiceOn] = useState(true);
-  const listener = useRef(null);
-  const logEnd = useRef(null);
-  const rooms = blueprint.floorplan.rooms;
-  const names = rooms.map((r) => r.label).filter(Boolean);
-
   useEffect(() => {
     voiceStatus().then((s) => {
-      setStatus(s);
-      listener.current = createListener(s.engine, setHeard);
+      listener.current = createListener(s.engine, (heard) => setMic((m) => ({ ...m, heard })));
+      setMic((m) => ({ ...m, engine: s.engine }));
     });
-    return () => listener.current?.close();
-  }, []);
-  useEffect(() => {
-    logEnd.current?.scrollIntoView({ block: "nearest" });
-  }, [log.length]);
-
-  const examples = [
-    names[0] ? `take me to the ${names[0].toLowerCase()}` : "what rooms are there",
-    names[1] ? `how do I get to the ${names[1].toLowerCase()}` : "describe the house",
-    "where is the nearest exit",
-    names[0] ? `how big is the ${names[0].toLowerCase()}` : "what's the total area",
-  ];
-
-  async function run(promise) {
-    setBusy(true);
-    setError("");
-    try {
-      const answer = await promise;
-      if (voiceOn) speak(answer.reply);
-      onAnswer(answer);
-    } catch (e) {
-      setError(e.message);
-      if (voiceOn) speak(e.message);
-    } finally {
-      setBusy(false);
-      setHeard("");
+    const [, kind, id] = /^#(plan|building)=([\w-]+)$/.exec(window.location.hash) || [];
+    if (id) {   // the page was reloaded: carry on, if the server still has it
+      (kind === "plan" ? api.getBlueprint(id).then((p) => { open(p); say(summary(p)); }) : api.getBuilding(id).then((b) => openBuilding(b)))
+        .catch(() => history.replaceState(null, "", window.location.pathname));
     }
-  }
+    input.current?.focus();
+    return () => listener.current?.close();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function send(question) {
-    if (!question.trim() || busy) return;
-    setText("");
-    run(assistant(blueprint.id, question, here ? { room: here } : {}));
-  }
-
-  async function down(event) {
-    event.preventDefault();
-    if (busy || listening || !listener.current) return;
-    // Keep the button's pointer even if the layout moves under it.
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    setError("");
-    setHeard("");
+  // --- talking ---------------------------------------------------------------------------------
+  async function down(e) {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
     try {
       await listener.current.start();
-      setListening(true);
-    } catch (e) {
-      setError(`Microphone: ${e.message}`);
+      setMic((m) => ({ ...m, on: true, heard: "" }));
+    } catch (err) {
+      say({ text: `Microphone: ${err.message}`, bad: true });
     }
   }
-
   async function up() {
-    if (!listening) return;
-    setListening(false);
+    if (!mic.on) return;
+    setMic((m) => ({ ...m, on: false }));
     const got = await listener.current.stop();
+    let text = got.text;
     if (got.audio) {
-      if (got.audio.size < 1200) return setError(`Too short: hold the button while you talk.`);
-      run(assistantAudio(blueprint.id, got.audio, got.ext, here ? { room: here } : {}));
-    } else if (got.text) {
-      setHeard(got.text);
-      send(got.text);
-    } else {
-      setError("I didn't hear anything.");
+      if (got.audio.size < 1200) { say("Hold the button while you talk."); return; }
+      setBusy((n) => n + 1);
+      try {
+        text = (await api.transcribe(plan?.id, got.audio, got.ext)).text;
+      } catch (err) {
+        say({ text: err.message, bad: true });
+        return;
+      } finally {
+        setBusy((n) => n - 1);
+      }
+    }
+    if (text) send(text, true); else say("I heard nothing. Try again, a bit closer.");
+  }
+
+  async function pickPiece(p, own) {
+    if (!plan) { say({ text: "Open a plan first, then place it.", buttons: START.map((s) => ({ say: s })) }); return; }
+    if (own && p.kind === "surface") { say(added(p, "Where should it go?")); return; }
+    setAdding(p.id);
+    try {
+      say(await place(own ? { product: p.id } : { catalogue: p.id }));
+    } catch (e) {
+      say({ text: e.message, bad: true });
+    } finally {
+      setAdding(null);
     }
   }
 
-  const hereLabel = here ? rooms.find((r) => r.id === here)?.label || here : null;
+  const chips = !plan ? START
+    : picked && view === "3d" ? ["Turn it", "Push it against the wall", "Copy it", "Remove it"]
+      : messages.length < 4 ? ["Put a sofa in the living room", "Check the light and air", "Estimate the cost"] : [];
+  const views = [["plan", "2D plan"], ["3d", "3D"], ...(env ? [["light", "Light"]] : []), ...(cost ? [["cost", "Cost"]] : []), ["details", "Details"]];
+
   return (
-    <section className="card assistant">
-      <h2>4 · Ask the assistant</h2>
-      <div className="log">
-        {log.length === 0 && (
-          <p className="hint">Hold the mic (or type) and ask: move around the 3D model, find routes and
-            exits, sizes, or fix names (&ldquo;this room is the sauna&rdquo;).</p>
+    <div className="app"
+         onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true); } }}
+         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
+         onDrop={(e) => {
+           e.preventDefault(); setOver(false);
+           const f = e.dataTransfer.files[0];
+           if (f) run(() => take(f, "any"));
+         }}>
+      <main className={`stage ${shelfOpen ? "stage--shelf" : ""}`}>
+        {source && (
+          <iframe ref={frame} className={`layer ${view === "3d" ? "layer--on" : ""}`} title="3D model" src={source}
+                  allow="microphone; xr-spatial-tracking; fullscreen" tabIndex={view === "3d" ? 0 : -1}
+                  onLoad={() => {
+                    ready.current = true;
+                    if (building) post({ type: "spatial-copilot:level", index: level });
+                    if (env) post({ type: "spatial-copilot:environment", report: env });
+                    waiting.current.splice(0).forEach(post);
+                  }} />
         )}
-        {log.map((a, i) => (
-          <div key={i} className="turn">
-            <p className="said">{a.text}</p>
-            <p className="reply">{a.reply}</p>
+        {plan && view === "plan" && (
+          <div className="layer layer--on"><PlanView floorplan={plan.floorplan} highlight={marked.rooms} idea={marked.idea} /></div>
+        )}
+        {plan && view === "light" && env && (
+          <div className="layer layer--on layer--scroll"><LightView env={env} floorplan={plan.floorplan} building={building} level={level} /></div>
+        )}
+        {plan && view === "cost" && cost && (
+          <div className="layer layer--on layer--scroll"><CostView cost={cost} onFill={(text) => setDraft({ text })} /></div>
+        )}
+        {plan && view === "details" && <div className="layer layer--on layer--scroll"><Details floorplan={plan.floorplan} /></div>}
+        {!plan && (
+          <div className="empty">
+            <h2>Drop a floor plan here</h2>
+            <p>DXF, image, PDF or IFC</p>
           </div>
-        ))}
-        {listening && <p className="said live">{heard || "Listening…"}</p>}
-        {busy && !listening && <p className="said live">{heard ? `${heard} …` : "Thinking…"}</p>}
-        <div ref={logEnd} />
-      </div>
-      <form className="row" onSubmit={(e) => { e.preventDefault(); send(text); }}>
-        <button
-          type="button"
-          className={listening ? "mic mic--on" : "mic"}
-          disabled={status.engine === "none" || busy}
-          onPointerDown={down}
-          onPointerUp={up}
-          onPointerCancel={up}
-          title="Hold to talk"
-        >
-          🎤
-        </button>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="take me to the kitchen" />
-        <button type="submit" className="primary" disabled={busy || !text.trim()}>Ask</button>
-      </form>
-      <div className="chips">
-        {examples.map((q) => (
-          <button type="button" key={q} className="chip" onClick={() => send(q)}>{q}</button>
-        ))}
-      </div>
-      {error && <p className="error">{error}</p>}
-      <p className="hint">
-        {status.engine === "whisper" && `Listening with Whisper (${status.model}) on the server. `}
-        {status.engine === "browser" && "Listening with the browser's speech recognition (for VR, install faster-whisper). "}
-        {status.engine === "none" && "No speech recognition in this browser: type instead. "}
-        {hereLabel && <>You are in <strong>{hereLabel}</strong>. </>}
-        <label className="inline">
-          <input type="checkbox" checked={voiceOn} onChange={(e) => setVoiceOn(e.target.checked)} /> speak replies
-        </label>
-      </p>
-    </section>
-  );
-}
-
-function Details({ floorplan }) {
-  return (
-    <div className="details">
-      <h3>Doors and windows</h3>
-      {floorplan.openings.length === 0 ? (
-        <p className="hint">None detected.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr><th>#</th><th>Kind</th><th>Width</th><th>Wall</th><th>Confidence</th></tr>
-          </thead>
-          <tbody>
-            {floorplan.openings.map((o, i) => (
-              <tr key={i}>
-                <td>{i}</td>
-                <td><span className={`tag tag--${o.kind}`}>{o.kind}</span></td>
-                <td>{o.width_m.toFixed(2)} m</td>
-                <td>{o.wall_index ?? "—"}</td>
-                <td>{o.confidence}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <h3>Rooms</h3>
-      <table>
-        <thead><tr><th>Id</th><th>Name</th><th>Area</th><th>Name from</th></tr></thead>
-        <tbody>
-          {floorplan.rooms.map((r) => (
-            <tr key={r.id}>
-              <td>{r.id}</td>
-              <td>{r.label || "—"}</td>
-              <td>{r.area_m2.toFixed(2)} m²</td>
-              <td title={r.label_reason || ""}>
-                {r.label_source || "—"}
-                {r.label_confidence != null && r.label_source !== "human"
-                  ? ` (${Math.round(r.label_confidence * 100)}%)` : ""}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {(floorplan.stairs || []).length > 0 && (
-        <>
-          <h3>Stairs</h3>
-          <table>
-            <thead><tr><th>#</th><th>Room</th><th>Treads</th><th>Width</th><th>Checked</th></tr></thead>
-            <tbody>
-              {floorplan.stairs.map((st, i) => (
-                <tr key={i}>
-                  <td>{i}</td><td>{st.room_id || "—"}</td><td>{st.treads}</td>
-                  <td>{st.width_m.toFixed(2)} m</td><td>{st.verified ? "yes" : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
-      {(floorplan.corrections || []).length > 0 && (
-        <>
-          <h3>Your corrections</h3>
-          <ul className="warnings">
-            {floorplan.corrections.map((c, i) => (
-              <li key={i}>“{c.text}” <span className="hint">({c.interpreted_by})</span></li>
-            ))}
-          </ul>
-        </>
-      )}
-      <h3>Notes from the parser</h3>
-      <ul className="warnings">
-        {floorplan.warnings.map((w, i) => <li key={i}>{w}</li>)}
-      </ul>
-    </div>
-  );
-}
-
-// --- Floors: one plan per storey, stacked into a building ---------------------
-function FloorsCard({ blueprint, building, level, upload, onBuilding, onOpen }) {
-  const [file, setFile] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const input = useRef(null);
-
-  async function addFloor() {
-    if (!file) return;
-    setBusy(true);
-    setError("");
-    try {
-      const added = await upload(file);
-      const b = building
-        ? await addLevel(building.id, added.id)
-        : await createBuilding(blueprint.filename.replace(/\.[^.]+$/, ""), [blueprint.id, added.id]);
-      setFile(null);
-      onBuilding(b, b.levels.length - 1);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function change(index, changes) {
-    try {
-      onBuilding(await editLevel(building.id, index, changes), level);
-    } catch (e) {
-      setError(e.message);
-    }
-  }
-
-  const number = (value) => (value === "" || value == null ? null : Number(value));
-  return (
-    <div className="card floors">
-      <h2>Floors</h2>
-      {!building ? (
-        <p className="hint">
-          One floor. For a house with several floors, add the plan of the floor above: it is
-          stacked on this one, stairs over stairs. An IFC file brings every floor at once.
-        </p>
-      ) : (
-        <ul className="levels">
-          {[...building.levels].map((lv, i) => ({ lv, i })).reverse().map(({ lv, i }) => (
-            <li key={lv.blueprint_id} className={i === level ? "on" : ""}>
-              <button type="button" className="level-name" onClick={() => onOpen(i)}>{lv.name}</button>
-              <span className="hint">at {lv.elevation_m.toFixed(2)} m</span>
-              <label className="inline" title="Floor to floor height">
-                <input type="number" step="0.05" min="2" max="10" defaultValue={lv.height_m}
-                       key={`${lv.blueprint_id}-${lv.height_m}`}
-                       onBlur={(e) => number(e.target.value) && number(e.target.value) !== lv.height_m
-                         && change(i, { height_m: number(e.target.value) })} /> m
-              </label>
-              {i > 0 && (
-                <details>
-                  <summary className="hint">position</summary>
-                  <div className="row">
-                    <label className="inline">x <input type="number" step="0.05" defaultValue={lv.offset.x}
-                      key={`x${lv.offset.x}`}
-                      onBlur={(e) => change(i, { offset_x: number(e.target.value) ?? 0 })} /></label>
-                    <label className="inline">y <input type="number" step="0.05" defaultValue={lv.offset.y}
-                      key={`y${lv.offset.y}`}
-                      onBlur={(e) => change(i, { offset_y: number(e.target.value) ?? 0 })} /></label>
-                  </div>
-                </details>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {building?.warnings?.length > 0 && (
-        <ul className="notes">{building.warnings.slice(-3).map((w, i) => <li key={i}>{w}</li>)}</ul>
-      )}
-      {building?.source !== "ifc" && (
-        <div className="row">
-          <input ref={input} type="file" accept=".dxf,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf" hidden
-                 onChange={(e) => setFile(e.target.files[0] || null)} />
-          <button type="button" onClick={() => input.current?.click()}>
-            {file ? file.name : "Choose the floor above…"}
-          </button>
-          <button type="button" className="primary" disabled={!file || busy} onClick={addFloor}>
-            {busy ? "Adding…" : "Add floor"}
-          </button>
-        </div>
-      )}
-      {error && <p className="error">{error}</p>}
-    </div>
-  );
-}
-
-// --- Light & air: daylight factors and natural ventilation ---------------------
-function LightPanel({ blueprint, building, env, onEnv }) {
-  const [climate, setClimate] = useState("composite");
-  const [north, setNorth] = useState("");
-  const [latitude, setLatitude] = useState(building?.latitude ?? "");
-  const [engine, setEngine] = useState("auto");
-  const [quality, setQuality] = useState("fast");
-  const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => { buildingStatus().then(setStatus).catch(() => setStatus(null)); }, []);
-  const radiance = status?.radiance?.available;
-  const traced = engine === "radiance" || (engine === "auto" && radiance);
-
-  async function run() {
-    setBusy(true);
-    setError("");
-    try {
-      const options = {
-        climate, engine, quality,
-        north_offset_deg: north === "" ? null : Number(north),
-        latitude: latitude === "" ? null : Number(latitude),
-      };
-      const report = building
-        ? await environment("building", building.id, options)
-        : await environment("blueprint", blueprint.id, options);
-      onEnv(report);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const floors = building ? building.levels.length : 1;
-  const warnings = (env?.findings || []).filter((f) => f.severity === "warning");
-  return (
-    <div className="card light">
-      <h2>4 · Light &amp; air</h2>
-      <p className="hint">
-        Daylight on every floor (overcast sky) and how well rooms air with the windows open.
-        {radiance ? " Radiance ray tracing is installed." : " Built-in daylight formulas; pip install pyradiance for ray tracing."}
-      </p>
-      <div className="grid2">
-        <label>Climate
-          <select value={climate} onChange={(e) => setClimate(e.target.value)}>
-            <option value="warm_humid">Warm-humid (Kerala, coast)</option>
-            <option value="composite">Composite / temperate</option>
-            <option value="hot_dry">Hot-dry</option>
-            <option value="cold">Cold</option>
-          </select>
-        </label>
-        <label title="Degrees clockwise from the top of the drawing">North (°)
-          <input type="number" step="1" value={north} placeholder="0 = up" onChange={(e) => setNorth(e.target.value)} />
-        </label>
-        <label title="Optional: for sun angles">Latitude
-          <input type="number" step="0.1" value={latitude} placeholder="e.g. 10.0"
-                 onChange={(e) => setLatitude(e.target.value)} />
-        </label>
-        <label>Engine
-          <select value={engine} onChange={(e) => setEngine(e.target.value)}>
-            <option value="auto">Auto{radiance ? " (Radiance)" : " (formulas)"}</option>
-            <option value="builtin">Formulas (instant)</option>
-            <option value="radiance" disabled={!radiance}>Radiance ray tracing</option>
-          </select>
-        </label>
-      </div>
-      {traced && (
-        <label className="inline">
-          <input type="checkbox" checked={quality === "accurate"}
-                 onChange={(e) => setQuality(e.target.checked ? "accurate" : "fast")} />
-          accurate (slower)
-        </label>
-      )}
-      <button type="button" className="primary" disabled={busy} onClick={run}>
-        {busy ? (traced ? `Ray tracing… (≈${quality === "accurate" ? 60 : 15} s per floor)` : "Working…")
-              : env ? "Run again" : `Analyse ${floors > 1 ? `${floors} floors` : "the plan"}`}
-      </button>
-      {error && <p className="error">{error}</p>}
-      {env && (
-        <>
-          <p className="source">
-            {env.engine === "radiance" ? "Ray traced with Radiance" : "Built-in formulas"} ·{" "}
-            {warnings.length ? `${warnings.length} issue${warnings.length > 1 ? "s" : ""}` : "no issues"}
-          </p>
-          <ul className="notes">
-            {warnings.slice(0, 3).map((f, i) => <li key={i}>{f.message}</li>)}
-          </ul>
-          {env.stack && <p className="hint">{env.stack.message}</p>}
-        </>
-      )}
-    </div>
-  );
-}
-
-function Pill({ status }) {
-  return <span className={`pill pill--${STATUS_CLASS[status] || "na"}`}>{status}</span>;
-}
-
-function LightView({ env, floorplan, building, level, onLevel }) {
-  const lv = (building ? env.levels.find((l) => l.index === level) : env.levels[0]) || env.levels[0];
-  const findings = env.findings.filter((f) => f.level === null || f.level === lv.index);
-  return (
-    <div className="lightview">
-      {building && (
-        <div className="row level-tabs">
-          {building.levels.map((l, i) => (
-            <button key={l.blueprint_id} type="button" className={i === level ? "chip chip--on" : "chip"}
-                    onClick={() => onLevel(i)}>{l.name}</button>
-          ))}
-        </div>
-      )}
-      <div className="lightview-plan"><PlanView floorplan={floorplan} heat={lv} /></div>
-      <div className="lightview-table">
-        <table>
-          <thead>
-            <tr>
-              <th>Room</th><th>Daylight</th><th>Lux</th><th>Target</th><th></th>
-              <th>Windows</th><th>Air</th><th>ACH</th><th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {lv.rooms.map((r) => (
-              <tr key={r.room_id}>
-                <td>{r.name || r.label || r.room_id}</td>
-                <td>{r.daylight.avg_df.toFixed(1)}%</td>
-                <td>{r.daylight.avg_lux}</td>
-                <td>{r.daylight.target_df ? `${r.daylight.target_df}%` : "—"}</td>
-                <td><Pill status={r.daylight.status} /></td>
-                <td title={`${r.window_area_m2} m² of window, ${r.openable_area_m2} m² opens`}>
-                  {(r.window_to_floor * 100).toFixed(0)}% of floor{r.sectors.length ? ` · ${r.sectors.join("/")}` : ""}
-                </td>
-                <td>{r.ventilation.mode}{r.ventilation.via_label ? ` via ${r.ventilation.via_label}` : ""}</td>
-                <td>{r.ventilation.ach}</td>
-                <td><Pill status={r.ventilation.status} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {env.stack && <p className="hint stack">{env.stack.message}</p>}
-        {findings.length > 0 && (
-          <ul className="warnings">{findings.map((f, i) => <li key={i}>{f.message}</li>)}</ul>
         )}
-        <details>
-          <summary className="hint">How this was worked out</summary>
-          <ul className="notes">{[...env.notes, ...env.basis].map((b, i) => <li key={i}>{b}</li>)}</ul>
-        </details>
-        <p className="hint">
-          <i className="heat-bar" style={{ background: LEGEND_GRADIENT }} /> daylight factor 0 · 1 · 2 · 3 · 5%+ —
-          lux = daylight factor × {env.sky_lux.toLocaleString()} lux overcast sky.
-        </p>
-      </div>
+
+        {plan && (
+          <div className="corner">
+            <div className="bars">
+              <nav className="bar" aria-label="Views">
+                {views.map(([key, label]) => (
+                  <button key={key} type="button" className={view === key ? "on" : ""} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>
+                ))}
+                <button type="button" title="Walk through it with a headset" onClick={() => run(DO.vr)}>VR</button>
+              </nav>
+              {building && (
+                <nav className="bar" aria-label="Floors">
+                  {building.levels.map((l, i) => ({ l, i })).map(({ l, i }) => (
+                  <button key={l.blueprint_id} type="button" className={i === level ? "on" : ""} aria-pressed={i === level}
+                          onClick={() => run(async () => { await openFloor(building, i); })}>{l.name}</button>
+                ))}
+                </nav>
+              )}
+            </div>
+            {suggested.length > 0 && !quiet && (view === "plan" || view === "3d") && (
+              <Suggest list={suggested} busy={busy > 0} onShow={look} onClose={() => setQuiet(true)}
+                       onAccept={(s) => run(() => accept(s))} onDecline={(s) => run(async () => decline(s))} />
+            )}
+          </div>
+        )}
+        {plan && picked && view === "3d" && !shelfOpen && <p className="picked">{picked.name}</p>}
+        {plan && !calibrating && (
+          <Shelf open={shelfOpen} onOpen={setShelfOpen} filter={filter} onFilter={setFilter} version={library} adding={adding}
+                 onPick={pickPiece}
+                 onDelete={(p) => run(async () => { await api.deleteProduct(p.id); setLibrary((n) => n + 1); act3d([{ type: "furnish" }]); return `${p.name} deleted from your products.`; })} />
+        )}
+        {calibrating && (
+          <div className="over">
+            <iframe title="Calibrate the scale" src={`/static/calibrate.html?id=${plan.id}`} />
+            <button type="button" onClick={() => setCalibrating(false)}>Done</button>
+          </div>
+        )}
+        {over && <div className="drop">Drop it here</div>}
+      </main>
+
+      <Chat messages={messages} busy={busy > 0} chips={chips} onSend={send} onDo={(work) => run(async () => work())}
+            onAttach={() => choose("any")} menuOpen={menuOpen} setMenuOpen={setMenuOpen} inputRef={input} draft={draft}
+            mic={{ available: mic.engine !== "none", on: mic.on, heard: mic.heard, down, up }} />
+      <input ref={picker} type="file" hidden aria-label="File"
+             onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) run(() => take(f, wanted.current)); }} />
     </div>
   );
 }

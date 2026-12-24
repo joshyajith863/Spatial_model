@@ -69,7 +69,7 @@ export function createFurnisher(ctx) {
   let chosen = null;            // product id picked in the library
   let selected = null;          // { level, id } of a placed item
   let room = '';                // room id, '' = the whole floor
-  let open = false;
+  let open = !!ctx.embed;       // in the chat app pieces can always be picked and dragged
   let generation = 0;           // a reload makes older answers stale
   let saving = Promise.resolve();
   const undo = [];
@@ -323,6 +323,7 @@ export function createFurnisher(ctx) {
       try {
         const view = await call(`/blueprint/${ctx.blueprint(level)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
         if (plan.turn === turn) { plan.notes = view.notes; mark(); render(); }
+        if (ctx.embed) ctx.tellApp({ type: 'spatial-copilot:design', level, notes: view.notes });
       } catch (e) { say(`Not saved: ${e.message}`, true); }
     });
     return saving;
@@ -454,8 +455,9 @@ export function createFurnisher(ctx) {
   const said = el('div', { id: 'furnishSaid' });
   document.body.append(button, panel);
   button.onclick = () => show(!open);
-  function show(on) { open = on; panel.hidden = !on; document.body.classList.toggle('furnishing', on); button.textContent = on ? 'Close' : 'Furnish'; render(); mark(); }
-  function say(text, bad = false) { said.textContent = text; said.className = bad ? 'bad' : ''; }
+  function show(on) { open = on || !!ctx.embed; panel.hidden = !on; document.body.classList.toggle('furnishing', on); button.textContent = on ? 'Close' : 'Furnish'; render(); mark(); }
+  function say(text, bad = false) { if (ctx.embed && bad) ctx.tellApp({ type: 'spatial-copilot:say', text });
+    said.textContent = text; said.className = bad ? 'bad' : ''; }
 
   async function adding(work) {
     say('Reading it…');
@@ -490,9 +492,8 @@ export function createFurnisher(ctx) {
     const form = new FormData(); form.append('file', f);
     adding(() => call('/products', { method: 'POST', body: form }));
   };
-  load.onchange = async () => {
-    const f = load.files[0]; load.value = '';
-    if (!f) return;
+  load.onchange = () => { const f = load.files[0]; load.value = ''; if (f) loadFile(f); };
+  async function loadFile(f) {
     try {
       const saved = JSON.parse(await f.text());
       if (!Array.isArray(saved.floors)) throw new Error('That is not a saved design.');
@@ -503,9 +504,11 @@ export function createFurnisher(ctx) {
         const keep = (list) => (list || []).filter((x) => product(x.product) || (lost++, false));
         await change(level, (design) => { design.surfaces = keep(d.surfaces); design.items = keep(d.items); });
       }
-      say(lost ? `Loaded; ${lost} product(s) are no longer in the library.` : 'Design loaded.', lost > 0);
-    } catch (e) { say(e.message, true); }
-  };
+      const done = lost ? `Loaded; ${lost} product(s) are no longer in the library.` : 'Design loaded.';
+      say(done, lost > 0 && !ctx.embed);
+      return done;
+    } catch (e) { say(e.message, !ctx.embed); return e.message; }
+  }
   function download() {
     const floors = [...plans.keys()].sort((a, b) => a - b).map((l) => plans.get(l).design);
     const a = el('a', { download: 'house-design.json', href: URL.createObjectURL(new Blob([JSON.stringify({ floors }, null, 1)], { type: 'application/json' })) });
@@ -530,8 +533,17 @@ export function createFurnisher(ctx) {
       el('div', { className: 'line' }, p.file === 'image' ? pick('Kind', 'kind', ['surface', 'furniture']) : null, surface ? null : pick('Type', 'shape', SHAPES)),
       el('div', { className: 'line' }, size(surface ? 'Photo covers, cm wide' : 'Width cm', 'width_m'), surface ? null : size('Depth cm', 'depth_m'), size(surface ? 'cm high' : 'Height cm', 'height_m')));
   }
+  let told = '';
+  function tellPicked() {   // the app shows what is picked, so "turn it" is clear
+    const item = current(), p = item && product(item.product);
+    const now = item ? `${item.id}/${selected.level}/${p?.name}` : '';
+    if (now === told) return;
+    told = now;
+    ctx.tellApp({ type: 'spatial-copilot:picked', item: item ? { id: item.id, level: selected.level, name: p?.name } : null });
+  }
   function render() {
     const scroll = panel.scrollTop, plan = here();
+    if (ctx.embed) return tellPicked();
     if (!open || !plan) { panel.replaceChildren(plan ? '' : 'Loading…'); return; }
     if (room && !plan.rooms.some((r) => r.id === room)) room = '';
     const p = product(chosen), rows = [];
@@ -595,16 +607,18 @@ export function createFurnisher(ctx) {
   }
 
   // --- the viewer's side ---------------------------------------------------------------
-  async function refresh() {   // a model was loaded: fetch and draw every floor's design
-    const mine = ++generation;
-    plans.clear(); undo.length = 0; selected = null; mark();
-    button.hidden = !ctx.blueprint(0);
-    if (button.hidden) return;
+  async function refresh(keep = null) {   // a model was loaded, or the design changed elsewhere: draw every floor's design
+    const mine = ++generation, old = [...plans.values()];
+    if (!keep) { plans.clear(); selected = null; mark(); }
+    undo.length = 0;
+    button.hidden = !ctx.blueprint(0) || !!ctx.embed;
+    if (!ctx.blueprint(0)) return;
     try {
       const levels = Array.from({ length: Math.max(1, ctx.levels()) }, (_, i) => i).filter((l) => ctx.blueprint(l) && ctx.origin(l));
       const [products, ...views] = await Promise.all([call('/products'), ...levels.map((l) => call(`/blueprint/${ctx.blueprint(l)}`))]);
       if (mine !== generation) return;
       library = products;
+      if (keep) { for (const plan of old) { for (const g of [...plan.items.values(), plan.surfaces]) if (g) dispose(g); plan.group.removeFromParent(); } plans.clear(); }
       levels.forEach((level, n) => {
         const { design, notes, rooms } = views[n], origin = ctx.origin(level), group = new THREE.Group();
         const y = origin.getWorldPosition(new THREE.Vector3()).y;
@@ -613,8 +627,19 @@ export function createFurnisher(ctx) {
         plans.set(level, { design, notes, rooms, group, items: new Map(), surfaces: null, lift: ctx.floorTop(level) - y, floorOffset: 0 });
         redraw(level);
       });
+      if (keep) {
+        const level = levels.find((l) => plans.get(l).design.items.some((i) => i.id === keep.picked));
+        selected = level === undefined ? null : { level, id: keep.picked };
+        ctx.restoreRoof(); mark();
+        const item = keep.look && current();
+        if (item) {   // from its front, a little to the side
+          const turn = THREE.MathUtils.degToRad(item.rotation_deg + 25);
+          ctx.look?.(ctx.origin(selected.level).localToWorld(new THREE.Vector3(item.x, 0, -item.y)), new THREE.Vector3(Math.sin(turn), 0, Math.cos(turn)));
+        }
+      }
     } catch (e) { say(e.message, true); }
     render();
   }
-  return { refresh, drawRoof, levelChanged: () => { mark(); render(); }, hide: () => { button.style.display = 'none'; show(false); }, show, plans, saved: () => saving };
+  const reload = (picked, look) => saving.then(() => refresh({ picked: picked || null, look }));
+  return { refresh: () => refresh(), reload, download, loadFile, picked: () => selected?.id || null, drawRoof, levelChanged: () => { mark(); render(); }, hide: () => { button.style.display = 'none'; show(false); }, show, plans, saved: () => saving };
 }

@@ -42,18 +42,6 @@ export function getFloorplan(id) {
   return request(`/api/blueprints/${id}/floorplan`);
 }
 
-export function confirmBlueprint(id) {
-  return request(`/api/blueprints/${id}/confirm`, { method: "POST" });
-}
-
-export function ask(id, text) {
-  return request("/api/query/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ blueprint_id: id, text }),
-  });
-}
-
 export function glbUrl(id) {
   return `/api/blueprints/${id}/glb`;
 }
@@ -64,11 +52,6 @@ function postJson(url, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
   });
-}
-
-// Plain-language fix: "room 3 is the sauna", "rooms 1 and 2 are one bathroom".
-export function correct(id, text) {
-  return postJson(`/api/blueprints/${id}/corrections`, { text });
 }
 
 // Accept review suggestions by their position in floorplan.assumptions.
@@ -89,8 +72,8 @@ export function applySuggestion(id, suggestion) {
   return postJson(`/api/blueprints/${id}/suggestions/apply`, { id: suggestion });
 }
 
-export function review(id) {
-  return postJson(`/api/blueprints/${id}/review`, { apply: true });
+export function review(id, apply) {   // apply: name unnamed rooms at once; else only suggest
+  return postJson(`/api/blueprints/${id}/review`, { apply });
 }
 
 export function llmStatus() {
@@ -102,12 +85,11 @@ export function assistant(id, text, where = {}) {
   return postJson(`/api/voice/${id}/ask`, { text, ...where });
 }
 
-// The same, from a recording (Whisper on the server).
-export function assistantAudio(id, audio, ext, where = {}) {
+// A recording -> { text } (Whisper on the server). The words then take the same way as typed ones.
+export function transcribe(id, audio, ext) {
   const form = new FormData();
   form.append("audio", audio, `command.${ext || "webm"}`);
-  if (where.room) form.append("room", where.room);
-  return request(`/api/voice/${id}/listen`, { method: "POST", body: form });
+  return request(`/api/voice/transcribe${id ? `?blueprint_id=${id}` : ""}`, { method: "POST", body: form });
 }
 
 // --- Buildings: several floors stacked ---------------------------------------
@@ -149,3 +131,41 @@ export function buildingStatus() {
 export function environment(scope, id, options) {
   return postJson(`/api/environment/${scope}/${id}`, options);
 }
+
+// --- Plans ---------------------------------------------------------------------
+export async function getBlueprint(id) {      // the summary comes without the plan itself
+  const [summary, floorplan] = await Promise.all([request(`/api/blueprints/${id}`), getFloorplan(id)]);
+  return { ...summary, floorplan };
+}
+export const getBuilding = (id) => request(`/api/buildings/${id}?full=true`);
+export const exampleHouse = () => request("/api/blueprints/example", { method: "POST" });
+export const readLabels = (id) => request(`/api/blueprints/${id}/labels`, { method: "POST" });
+export const setScale = (id, ppm) => postJson(`/api/blueprints/${id}/calibrate`, { pixels_per_meter: ppm });
+
+// --- Furniture and materials ------------------------------------------------------
+export function catalogue(group, text) {
+  const query = new URLSearchParams({ limit: 400 });
+  if (group) query.set("group", group);
+  if (text) query.set("text", text);
+  return request(`/api/design/catalogue?${query}`);
+}
+export const products = () => request("/api/design/products");
+export const productFile = (id) => `/api/design/products/${id}/file`;
+export const productFromLink = (url) => postJson("/api/design/products/from-link", { url });
+export const deleteProduct = (id) => request(`/api/design/products/${id}`, { method: "DELETE" });
+export function uploadProduct(file) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return request("/api/design/products", { method: "POST", body: form });
+}
+export function editProduct(id, changes) {
+  return request(`/api/design/products/${id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
+  });
+}
+// { catalogue | product, room, target } -> { reply, actions, product }
+export const addToPlan = (id, what) => postJson(`/api/design/blueprint/${id}/add`, what);
+
+// --- Building cost ------------------------------------------------------------------
+export const cost = (id) => request(`/api/cost/${id}`);
+export const costHere = (id, lat, lon) => postJson(`/api/cost/${id}/here`, { lat, lon });

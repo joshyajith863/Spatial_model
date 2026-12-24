@@ -202,11 +202,9 @@ def _spread(bearings: list[float]) -> float:
 
 
 def _thickness(fp: NormalizedFloorplan, opening) -> float:
-    if opening.wall_index is not None and 0 <= opening.wall_index < len(fp.walls):
-        t = fp.walls[opening.wall_index].thickness_m
-        if t:
-            return float(t)
-    return 0.15
+    from app.mesh.builder import wall_depth_at
+
+    return wall_depth_at(fp, opening, 0.15)
 
 
 def windows_of(level: LevelData, rooms, opts: EnvOptions) -> list[Window]:

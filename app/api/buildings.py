@@ -22,7 +22,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from app.api.blueprints import BLUEPRINTS, UPLOAD_DIR
+from app.api.blueprints import BLUEPRINTS, UPLOAD_DIR, glb_disposition
 from app.building import align_offset, scale_mismatch, split_floorplan, translate_floorplan
 from app.models import Building, Level, NormalizedFloorplan, Point
 from app.parsers.ifc_parser import ifc_available, parse_ifc
@@ -303,7 +303,7 @@ def building_glb(building_id: str, roof: bool = Query(True), ceiling: bool = Que
     except ValueError as exc:
         raise HTTPException(422, f"Could not build the building: {exc}") from exc
     return Response(content=glb, media_type="model/gltf-binary",
-                    headers={"Content-Disposition": f'inline; filename="{building_id}.glb"',
+                    headers={"Content-Disposition": glb_disposition(entry["building"].name),
                              "Cache-Control": "no-store"})
 
 

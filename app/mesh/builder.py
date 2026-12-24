@@ -92,11 +92,36 @@ def _thickness(wall, opts: MeshOptions) -> float:
     return float(t) if t and t > 0 else opts.wall_thickness_m
 
 
-def _opening_thickness(floorplan: NormalizedFloorplan, opening, opts: MeshOptions) -> float:
+def wall_depth_at(floorplan: NormalizedFloorplan, opening, default: float) -> float:
+    """How thick a cut centred on the opening must be to go right through the
+    wall it sits in. The wall is found by its place, not only by `wall_index`:
+    that can be missing, and a line may run off-centre in its wall. A cut that
+    is too shallow leaves a skin of wall over the glass."""
+    import math
+
     index = opening.wall_index
-    if index is not None and 0 <= index < len(floorplan.walls):
-        return _thickness(floorplan.walls[index], opts)
-    return opts.wall_thickness_m
+    own = floorplan.walls[index] if index is not None and 0 <= index < len(floorplan.walls) else None
+    depth = float(own.thickness_m or default) if own is not None else 0.0
+    ox, oy = opening.end.x - opening.start.x, opening.end.y - opening.start.y
+    length = math.hypot(ox, oy)
+    if length < 1e-6:
+        return depth or default
+    mx, my = (opening.start.x + opening.end.x) / 2, (opening.start.y + opening.end.y) / 2
+    for wall in floorplan.walls:
+        wx, wy = wall.end.x - wall.start.x, wall.end.y - wall.start.y
+        run = math.hypot(wx, wy)
+        if run < 1e-6 or abs(wx * ox + wy * oy) / (run * length) < 0.985:
+            continue
+        along = ((mx - wall.start.x) * wx + (my - wall.start.y) * wy) / run
+        off = abs((mx - wall.start.x) * wy - (my - wall.start.y) * wx) / run
+        thick = float(wall.thickness_m or default)
+        if 0 <= along <= run and off < thick / 2:
+            depth = max(depth, min(thick + 2 * off, 2 * thick))
+    return depth or default
+
+
+def _opening_thickness(floorplan: NormalizedFloorplan, opening, opts: MeshOptions) -> float:
+    return wall_depth_at(floorplan, opening, opts.wall_thickness_m)
 
 
 # How far an opening's end may be from a wall and still count as resting on it.

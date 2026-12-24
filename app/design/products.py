@@ -69,6 +69,9 @@ class Product(BaseModel):
     size_source: Literal["person", "page", "model", "typical"] = "typical"
     source_url: str | None = None
     price: str | None = None
+    photo_url: str | None = None       # a picture elsewhere, for products that are a 3D file
+    rating: float | None = None        # stars out of 5, and how many people gave them
+    ratings: int | None = None
     builtin: bool = False
 
 

@@ -193,6 +193,28 @@ def check(fp: NormalizedFloorplan, design: Design, products: dict[str, Product])
     return notes
 
 
+def against_wall(fp: NormalizedFloorplan, design: Design, products: dict[str, Product],
+                 product: Product, room_id: str, item: Item) -> Item:
+    """The same piece with its back to the nearest wall of the room it is in."""
+    best = None
+    for x0, y0, x1, y1, z0, _ in wall_faces(fp, room_shapes(fp)[room_id]):
+        length = math.dist((x0, y0), (x1, y1))
+        if z0 > 0 or length < 0.2:
+            continue
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        along = (item.x - x0) * ux + (item.y - y0) * uy
+        half = min(product.width_m, length) / 2
+        along = min(max(along, half), length - half)
+        back = product.depth_m / 2 + 0.01
+        x, y = x0 + ux * along + uy * back, y0 + uy * along - ux * back
+        far = math.dist((x, y), (item.x, item.y))
+        if best is None or far < best[0]:
+            best = (far, x, y, math.degrees(math.atan2(uy, ux)))
+    if best is None:
+        return item
+    return item.model_copy(update={"x": round(best[1], 3), "y": round(best[2], 3), "rotation_deg": round(best[3], 1)})
+
+
 def suggest_place(fp: NormalizedFloorplan, design: Design, products: dict[str, Product],
                   product: Product, room_id: str) -> Item:
     """A spot in the room where the product fits: against a wall for things that
@@ -219,6 +241,8 @@ def suggest_place(fp: NormalizedFloorplan, design: Design, products: dict[str, P
         for i in design.items:
             table = products.get(i.product)
             if table is None or table.shape != "table" or not shape.contains(Point(i.x, i.y)):
+                continue
+            if table.width_m < 0.7 or not 0.6 <= table.height_m <= 0.85:   # a side or coffee table
                 continue
             w, d = table.width_m / 2, table.depth_m / 2 + product.depth_m * 0.3
             side = table.width_m / 2 + product.depth_m * 0.3

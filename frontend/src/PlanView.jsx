@@ -128,10 +128,10 @@ export default function PlanView({ floorplan, highlight = [], heat = null, idea 
           ))}
           {(idea?.ops || []).map((op, i) => {
             const at = op.op === "add_opening" ? op
-              : op.op === "delete_opening" ? floorplan.openings[op.opening] : null;
+              : op.op === "delete_opening" || op.op === "set_opening_kind" ? floorplan.openings[op.opening] : null;
             return at && (
               <line key={`idea-${i}`} x1={at.start.x} y1={at.start.y} x2={at.end.x} y2={at.end.y}
-                    className={op.op === "add_opening" ? "idea-add" : "idea-remove"} />
+                    className={op.op !== "delete_opening" ? "idea-add" : "idea-remove"} />
             );
           })}
         </g>

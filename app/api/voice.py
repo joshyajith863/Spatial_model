@@ -16,12 +16,16 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from app.api.blueprints import (BLUEPRINTS, _apply_and_record, _draft, undo_blueprint)
+from app.api.cost import job_of
+from app.cost import words as cost_words
+from app.cost.estimate import CostError
 from app.edits import EditError
 from app.llm import client as llm
 from app.llm.corrections import interpret
 from app.skg import store
 from app.skg.from_floorplan import build_skg
 from app.voice import stt
+from app.voice import furnish
 from app.voice.assistant import Context, respond, room_at
 
 router = APIRouter()
@@ -40,6 +44,7 @@ class AskRequest(BaseModel):
     # room they are in. Used for "here", "this room", "how do I get to ...".
     here: Where | None = None
     room: str | None = None
+    picked: str | None = None  # the furniture item picked in the 3D view: "it"
     allow_edits: bool = True   # a sentence that corrects the plan is applied
 
 
@@ -84,10 +89,19 @@ def _answer(blueprint_id: str, body: AskRequest) -> AskResponse:
             raise EditError(str(exc.detail)) from exc
         return {}
 
+    def cost(text: str):
+        try:
+            return cost_words.read(text, *job_of(blueprint_id))
+        except CostError as exc:
+            return cost_words.Done(str(exc))
+
     ctx = Context(fp=floorplan, graph=_graph(blueprint_id, bp), here=here,
                   here_point=here_point if here else None,
                   correct=correct if body.allow_edits else None, undo=undo,
                   environment=bp.get("environment"))
+    ctx.furnish = lambda text: furnish.read(text, ctx, bp, body.picked)
+    ctx.cost = cost
+    ctx.undo_furnish = lambda: furnish.undo(bp)
     reply = respond(body.text, ctx)
     if reply.result is not None and reply.intent in ("find_path", "check_egress",
                                                      "compute_area", "go_to", "room_info"):

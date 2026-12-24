@@ -204,6 +204,18 @@ class OCRResponse(BaseModel):
     detections: list[OCRDetection]
 
 
+@router.post("/example", response_model=BlueprintSummary)
+def example_blueprint():
+    """A small made-up house, to try the app without a plan."""
+    from app.parsers.example import house
+
+    blueprint_id = str(uuid.uuid4())
+    BLUEPRINTS[blueprint_id] = {"filename": "Example house", "path": "example.dxf", "status": "draft_ready",
+                                "floorplan": house()}
+    return BlueprintSummary(id=blueprint_id, filename="Example house", status="draft_ready",
+                            floorplan=BLUEPRINTS[blueprint_id]["floorplan"])
+
+
 @router.post("/ocr", response_model=OCRResponse)
 async def ocr_blueprint(file: UploadFile = File(...)):
     """Stage 3 of the CV pipeline: OCR a raster blueprint for room labels and
@@ -569,9 +581,12 @@ def _refresh_graph(blueprint_id: str, bp: dict) -> None:
 
 def _prune_assumptions(floorplan: NormalizedFloorplan, ops: list) -> None:
     """Drop suggestions a person has overtaken: names for rooms they named,
-    and, after a structural edit, anything that points at old numbers."""
+    the same opening or stair already dealt with, and, once numbers have
+    shifted (something was deleted or merged), anything that points at them."""
     rooms = {room.id: room for room in floorplan.rooms}
-    structural = any(op.op != "set_label" for op in ops)
+    same_numbers = {"set_label", "set_opening_kind", "confirm_stair", "mark_exit", "swap_rooms", "add_opening"}
+    renumbered = any(op.op not in same_numbers for op in ops)
+    done = {(kind, getattr(op, kind)) for op in ops for kind in ("opening", "stair") if hasattr(op, kind)}
     keep = []
     for a in floorplan.assumptions:
         op = a.op or {}
@@ -579,7 +594,9 @@ def _prune_assumptions(floorplan: NormalizedFloorplan, ops: list) -> None:
             room = rooms.get(op.get("room"))
             if room is None or (room.label_source == "human" and not a.applied):
                 continue
-        elif structural and not (a.op is None and a.target in rooms):
+        elif a.op and any((kind, op.get(kind)) in done for kind in ("opening", "stair")):
+            continue
+        elif renumbered and not (a.op is None and a.target in rooms):
             continue
         keep.append(a)
     floorplan.assumptions = keep
@@ -743,6 +760,8 @@ def review_blueprint(blueprint_id: str, body: ReviewRequest | None = None):
     source, found, notes = review_plan(floorplan, apply=body.apply,
                                        min_confidence=body.min_confidence)
     applied = sum(1 for a in found if a.applied)
+    if not applied:
+        bp["history"].pop()   # the plan is as it was: nothing for "undo" to take back
     if applied:
         named = ", ".join(f"{a.target} = {a.claim}" for a in found if a.applied)
         floorplan.warnings.append(f"Review ({source}) assumed: {named}.")
@@ -912,6 +931,14 @@ def _label_of(floorplan, room_id: str) -> str | None:
     return next((room.label for room in floorplan.rooms if room.id == room_id), None)
 
 
+def glb_disposition(name: str) -> str:
+    """A download name from the plan's own (which may hold any characters)."""
+    from urllib.parse import quote
+
+    stem = Path(name).stem if Path(name).suffix.lower() in SUPPORTED_EXTS | {".ifc"} else name
+    return f"inline; filename*=UTF-8''{quote(stem or 'house', safe='')}.glb"
+
+
 @router.get("/{blueprint_id}/glb")
 def blueprint_glb(blueprint_id: str,
                   roof: bool = Query(True, description="Add a simple gable roof "
@@ -935,7 +962,7 @@ def blueprint_glb(blueprint_id: str,
     return Response(
         content=result.glb, media_type="model/gltf-binary",
         # Rebuilt after every correction: never let the browser reuse an old one.
-        headers={"Content-Disposition": f'inline; filename="{blueprint_id}.glb"',
+        headers={"Content-Disposition": glb_disposition(bp["filename"]),
                  "Cache-Control": "no-store"},
     )
 

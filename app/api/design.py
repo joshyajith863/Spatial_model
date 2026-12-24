@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.api.blueprints import BLUEPRINTS
-from app.design import layout, links, products
+from app.design import catalogue, layout, links, products
 from app.design.layout import Design
 from app.design.products import MAX_GLB_BYTES, Product, ProductError, Shape
+from app.voice import furnish
 
 router = APIRouter()
 
@@ -64,6 +65,26 @@ def product_from_link(body: LinkRequest):
                                size_source="page", source_url=url, price=page["price"])
     except ProductError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/catalogue")
+def browse(text: str = "", group: str | None = None, limit: int = Query(60, ge=1, le=400)):
+    """Real furniture, best rated first. `add` one to use it."""
+    data = catalogue.data()
+    return {"source": data["source"], "rated": data["rated"],
+            "groups": [g for g in catalogue.GROUP_WORDS if any(p["group"] == g for p in data["products"])],
+            "products": catalogue.search(text, group, limit)}
+
+
+@router.post("/catalogue/{item_id}/add", response_model=Product)
+def add_from_catalogue(item_id: str):
+    """Download a catalogue piece's 3D model (once) and put it in the library."""
+    try:
+        return catalogue.add(item_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Not in the catalogue") from exc
+    except ProductError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 class ProductPatch(BaseModel):
@@ -172,7 +193,7 @@ def put_design(blueprint_id: str, body: Design):
             products.get(ref)
         except KeyError as exc:
             raise HTTPException(status_code=422, detail=f"Unknown product {ref}") from exc
-    bp["design"] = body
+    furnish.store(bp, body)
     return _view(bp, fp, geometry=False)
 
 
@@ -193,3 +214,43 @@ def place(blueprint_id: str, body: PlaceRequest):
         raise HTTPException(status_code=404, detail="Product not found") from exc
     view = _view(bp, fp, geometry=False)
     return layout.suggest_place(fp, view.design, {p.id: p for p in view.products}, product, body.room)
+
+
+class AddRequest(BaseModel):
+    product: str | None = None                           # a library product, or
+    catalogue: str | None = None                         # a catalogue piece
+    room: str | None = None
+    target: Literal["floor", "wall", "roof"] | None = None  # for materials
+
+
+class AddResponse(BaseModel):
+    reply: str
+    actions: list[dict]
+    product: Product
+
+
+@router.post("/blueprint/{blueprint_id}/add", response_model=AddResponse)
+def add_to_plan(blueprint_id: str, body: AddRequest):
+    """Put a piece in a room, or a material on its floor, walls or the roof (one click in the app)."""
+    from app.voice.assistant import Context
+
+    bp, fp = _plan(blueprint_id)
+    if body.room and body.room not in {r.id for r in fp.rooms}:
+        raise HTTPException(status_code=404, detail="Room not found")
+    try:
+        product = catalogue.add(body.catalogue) if body.catalogue else products.get(body.product or "")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Product not found") from exc
+    except ProductError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    ctx = Context(fp=fp, graph=None, here=body.room)
+    if product.kind == "surface":
+        if body.target is None:
+            raise HTTPException(status_code=422, detail="Say where it goes: floor, wall or roof.")
+        done = furnish.cover(ctx, bp, product, body.target, body.room)
+    else:
+        room = furnish._room(ctx, None)
+        if room is None:
+            raise HTTPException(status_code=409, detail="This plan has no rooms to put it in.")
+        done = furnish.add_items(ctx, bp, product, room)
+    return AddResponse(reply=done.reply, actions=done.actions, product=product)
