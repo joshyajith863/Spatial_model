@@ -9,6 +9,8 @@ pydantic>=2
 networkx
 shapely>=2
 numpy
+pillow                    # product photos (app/design/products.py)
+httpx                     # product links (app/design/links.py), TestClient
 ezdxf                     # DXF ingestion (app/parsers/dxf_parser.py)
 
 # --- Voice (optional) ---------------------------------------------------
@@ -57,7 +59,6 @@ huggingface_hub
 
 # --- Tests (pytest) ---------------------------------------------------
 pytest
-httpx           # required by FastAPI's TestClient
 
 # --- Local LLM translator (opt-in) ------------------------------------
 # The rule-based fallback (app/voice/rule_based_translator.py) needs nothing.

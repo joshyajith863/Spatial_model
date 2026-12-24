@@ -304,6 +304,31 @@ These are rules of thumb, not a building-code or structural check.
 API: `GET /api/blueprints/{id}/suggestions`, `POST .../suggestions/apply` with `{"id": "..."}`.
 The rules live in `app/analysis/improve.py`.
 
+## Furnish the house
+
+In the 3D view, **Furnish** opens a panel for trying real products in the house, on the screen and in VR.
+
+- **Add a product** by uploading a photo (JPG, PNG, WebP) or a 3D file (`.glb`), or by pasting a link. A link
+  uses only what the page publishes for sharing: photo, name, price and sometimes the size. Many big shops
+  refuse programs; save the photo and upload it instead.
+- **Check the size.** When neither you nor the page gives it, a typical size is filled in and the panel says so.
+- **Tiles, flooring, wallpaper, roofing:** one photo repeats at its real size on the floor or inside walls of a
+  room (or the whole floor), or on the roof. The assumed roof is off on the screen until you turn it on.
+- **Furniture** with a GLB is shown as it is. With only a photo it is a simple shape of the right size and
+  colour. A few starter pieces are built in.
+- **Place in the room** finds a free spot; drag to move, `R` turns 15°, `Delete` removes. Sofas, beds, cabinets
+  and pictures snap to walls (hold `Alt` to stop that). An amber outline means the piece goes through a wall,
+  overlaps another piece or stands in a doorway.
+
+Products are kept in `data/products`. The design lives with the uploaded plan, in memory, so it is gone when the
+server restarts: use **Save file** and **Load file**. In VR you can look and walk, but not move furniture yet.
+
+Links are fetched by the server, so `app/design/links.py` opens public web addresses only (checked again at every
+redirect), never the local network. It connects directly and does not use a company proxy.
+
+API: `/api/design/products` (list, add, `/from-link`, edit, delete) and `/api/design/blueprint/{id}` (`GET`, `PUT`,
+`POST /place`).
+
 ## Floors and buildings
 
 A house with several floors is a **building**: one plan per floor, stacked.

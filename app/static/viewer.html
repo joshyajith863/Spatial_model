@@ -109,6 +109,7 @@
     import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
     import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
     import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+    import { createFurnisher } from '/static/furnish.js';
 
     const app = document.getElementById('app');
     const elMeta = document.getElementById('meta');
@@ -185,6 +186,7 @@
     const loader = new GLTFLoader();
     let onModelReady = () => {};
     let model = null;
+    let furnisher = null;      // products placed in the house (furnish.js), set up below
 
     function clearModel() {
       if (model) { scene.remove(model); model = null; }
@@ -217,6 +219,7 @@
           applyQuality();
           if (envReport) drawEnvironment(envReport);
           onModelReady();
+          furnisher.refresh();
           const info = describe(model);
           elMeta.textContent = `${label || 'Model'}\n${info}`;
         },
@@ -292,6 +295,7 @@
       currentLevel = Math.max(0, Math.min(n - 1, index));
       shownUpTo = currentLevel === n - 1 ? null : currentLevel;
       applyLevels();
+      furnisher?.levelChanged();
       if (tell) try { window.parent.postMessage({ type: 'spatial-copilot:level', index: currentLevel }, '*'); } catch {}
     }
     function setupFloors() {
@@ -302,7 +306,7 @@
       if (n < 2) return;
       const all = document.createElement('button');
       all.textContent = 'All floors'; all.dataset.level = 'all';
-      all.onclick = () => { shownUpTo = null; applyLevels(); };
+      all.onclick = () => { shownUpTo = null; applyLevels(); furnisher?.levelChanged(); };
       box.appendChild(all);
       for (let i = 0; i < n; i++) {
         const b = document.createElement('button');
@@ -645,6 +649,7 @@
         o.geometry = o.userData.textured;
         o.material = kind === 'wood' ? [material('wood'), material('plaster')] : material(kind);
       });
+      furnisher?.drawRoof();   // a chosen roof product covers the made-up one
     }
 
     // Natural surroundings: sky, grass, hills, trees, palms and shrubs.
@@ -1597,10 +1602,11 @@
     btnMic.addEventListener('pointerdown', (e) => { e.preventDefault(); btnMic.setPointerCapture?.(e.pointerId); startListening(); });
     btnMic.addEventListener('pointerup', stopListening);
     btnMic.addEventListener('pointercancel', stopListening);
+    const typing = () => /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
     addEventListener('keydown', (e) => {
-      if (e.code === 'Space' && !e.repeat && document.activeElement !== voiceText) { e.preventDefault(); startListening(); }
+      if (e.code === 'Space' && !e.repeat && !typing()) { e.preventDefault(); startListening(); }
     });
-    addEventListener('keyup', (e) => { if (e.code === 'Space' && document.activeElement !== voiceText) stopListening(); });
+    addEventListener('keyup', (e) => { if (e.code === 'Space' && !typing()) stopListening(); });
     document.getElementById('voiceForm').addEventListener('submit', (e) => {
       e.preventDefault(); const t = voiceText.value; voiceText.value = ''; ask(t);
     });
@@ -1634,14 +1640,31 @@
     onModelReady = () => { if (queuedActions.length) { const a = queuedActions; queuedActions = []; runActions(a); } };
     setupVoice();
 
+    furnisher = createFurnisher({
+      THREE, scene, camera, canvas: renderer.domElement, host: app,
+      level: () => currentLevel, levels: levelCount, origin: originFor, floorTop: floorTopFor,
+      blueprint: (level) => buildingId ? levelBps[level] || null : singleBp,
+      wallTop: (level) => {
+        const walls = node('walls', level);
+        return walls ? new THREE.Box3().setFromObject(walls).max.y : floorTopFor(level) + 2.7;
+      },
+      roofMeshes: () => Object.values(roofNodes).filter(Boolean).flatMap((n) => {
+        const meshes = []; n.traverse((o) => { if (o.isMesh) meshes.push(o); }); return meshes;
+      }),
+      roof: btnRoof, resetView: () => document.getElementById('btnReset').click(),
+      planarUVs, restoreRoof: applyLook, highQuality, presenting, shown,
+    });
+
     if (new URLSearchParams(location.search).get('debug') === '1') {
       window.__copilot = {
+        furnisher,
         ready: () => !!model,
         ask,
         // Stand in a room at eye height, looking `yaw` degrees, as in a headset.
         previewVR(roomId, yaw = 0, pitch = -8) {
           simVR = true;
           controls.enabled = false;
+          furnisher.hide();
           document.getElementById('hud').style.display = 'none';
           document.getElementById('help').style.display = 'none';
           document.getElementById('VRButton')?.style.setProperty('display', 'none');
@@ -1674,6 +1697,11 @@
           return best;
         },
         quality: () => ({ high: highQuality(), gpu: GPU }),
+        toScreen(v) {
+          const q = v.clone().project(camera), r = renderer.domElement.getBoundingClientRect();
+          return [r.left + (q.x + 1) / 2 * r.width, r.top + (1 - q.y) / 2 * r.height];
+        },
+        standAt(x, y) { const at = worldPoint(x, y, floorTop()); playerRig.position.set(at.x - camera.position.x, at.y, at.z - camera.position.z); playerRig.updateMatrixWorld(true); },
         doors: (open) => { if (open !== undefined) setAllDoors(open); return doorLeaves.length; },
         doorsOpen: () => doorLeaves.filter((d) => Math.abs(d.angle) > 1).length,
         // Stand in front of door k at eye height (for screenshots).

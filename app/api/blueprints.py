@@ -305,9 +305,14 @@ def calibrate_blueprint(blueprint_id: str, req: CalibrationRequest):
                     "distance_m (or distance_text)."
                 )
             ppm = pixels_per_meter_from_points(req.pixel_a, req.pixel_b, distance_m)
+        old_ppm = floorplan.pixels_per_meter
         bp["floorplan"] = rescale_floorplan(floorplan, ppm)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Furniture keeps its real size but moves with the plan.
+    if bp.get("design") is not None and old_ppm:
+        for item in bp["design"].items:
+            item.x, item.y = item.x * old_ppm / ppm, item.y * old_ppm / ppm
 
     # A confirmed graph was built at the old scale: rebuild it from the new one.
     if bp.get("graph") is not None:
