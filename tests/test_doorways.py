@@ -6,7 +6,7 @@ np = pytest.importorskip("numpy")
 cv2 = pytest.importorskip("cv2")
 
 from app.cv.yolo_floorplan import (_doors_collide, _doorway_candidates, _on_wall_line,
-                                   assign_doorways, place_leftovers)
+                                   assign_doorways, at_least_symbol, place_leftovers)
 
 PPM = 50.0  # 0.2 m walls are 10 px thick
 
@@ -110,3 +110,20 @@ def test_the_two_leaves_of_a_double_door_stay_together():
     # the same two spots, but the other door opens to the other side: not a pair
     moved, = place_leftovers([box(106, 106, 146, 146)], [left], [right], wall, PPM, [box(146, 54, 186, 94)])
     assert moved != left
+
+
+def test_a_door_is_as_wide_as_its_symbol():
+    """Half its doorway was read as wall: 0.4 m of door for a 1 m swing."""
+    wall = box(50, 95, 300, 105)
+    a, b = at_least_symbol(((130.0, 100.0), (150.0, 100.0)), box(110, 105, 160, 155), wall)
+    assert (a, b) == (pytest.approx((110, 100), abs=1), pytest.approx((160, 100), abs=1))
+    # nearly right already, or beside its symbol: left alone
+    for seg in (((112.0, 100.0), (155.0, 100.0)), ((200.0, 100.0), (215.0, 100.0))):
+        assert at_least_symbol(seg, box(110, 105, 160, 155), wall) == seg
+    # and only over wall, never out into the open
+    a, b = at_least_symbol(((130.0, 100.0), (150.0, 100.0)), box(110, 105, 160, 155), box(50, 95, 130, 105))
+    assert (a[0], b[0]) == (pytest.approx(110, abs=1), pytest.approx(150, abs=1))
+    # the mask may be blank inside the symbol, as long as the wall carries on right after it
+    around = box(50, 95, 110, 105) | box(160, 95, 300, 105)
+    a, b = at_least_symbol(((130.0, 100.0), (150.0, 100.0)), box(110, 105, 160, 155), around)
+    assert (a[0], b[0]) == (pytest.approx(110, abs=1), pytest.approx(160, abs=1))

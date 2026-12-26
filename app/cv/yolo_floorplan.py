@@ -681,6 +681,7 @@ def _against_wall(mask: np.ndarray, wall: np.ndarray, ppm: float):
 
 WINDOW_END_M = 0.35       # a window reaches to the wall end this close to it
 DOOR_GAP_SLACK = 1.3      # a doorway is at most this much wider than its symbol
+DOOR_MIN_SHARE = 0.7      # ...and at least this share of it
 SPECK_M = 0.5             # shorter wall pieces must touch something
 
 
@@ -792,6 +793,32 @@ def too_wide(segment, mask: np.ndarray) -> bool:
         return False
     along = (xs * (bx - ax) + ys * (by - ay)) / length
     return length > DOOR_GAP_SLACK * float(along.max() - along.min() + 1)
+
+
+def at_least_symbol(segment, mask: np.ndarray, wall: np.ndarray):
+    """A door much narrower than its symbol gets the symbol's width, over wall only: part
+    of its doorway was read as wall."""
+    (ax, ay), (bx, by) = segment
+    length = math.hypot(bx - ax, by - ay)
+    ys, xs = np.nonzero(mask)
+    if length < 1e-6 or xs.size == 0:
+        return segment
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    along = (xs - ax) * ux + (ys - ay) * uy
+    lo, hi = float(along.min()), float(along.max()) + 1
+    if length >= DOOR_MIN_SHARE * (hi - lo) or not lo < length / 2 < hi:
+        return segment
+
+    def on_wall(t0: float, t1: float) -> bool:
+        t = np.arange(t0, t1, 1.0)
+        x, y = np.round(ax + ux * t).astype(int), np.round(ay + uy * t).astype(int)
+        inside = (x >= 0) & (x < wall.shape[1]) & (y >= 0) & (y < wall.shape[0])
+        return bool(inside.any() and (wall[y[inside], x[inside]] > 0).sum() >= 0.5 * len(t))
+
+    next_to = 0.25 * (hi - lo)                          # or the wall carries on right after the symbol
+    lo = lo if lo < 0 and (on_wall(lo, 0.0) or on_wall(lo - next_to, lo)) else 0.0
+    hi = hi if hi > length and (on_wall(length, hi) or on_wall(hi, hi + next_to)) else length
+    return (ax + ux * lo, ay + uy * lo), (ax + ux * hi, ay + uy * hi)
 
 
 def _distance_to(mask: np.ndarray, pad: int):
@@ -1501,6 +1528,8 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
     for kind, score, mask, segment in placed:
         if segment is None:
             continue
+        if kind == "door":
+            segment = at_least_symbol(segment, mask, wall_mask)
 
         (ax, ay), (bx, by) = segment
         px1, py1 = to_plan(ax, ay)

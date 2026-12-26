@@ -411,6 +411,7 @@ After either engine, `app/parsers/corners.py` tidies what reads as errors in 2D 
   every door takes its best gap that no other door has. A door already sitting in one of its own
   gaps keeps it; the other one moves. When its own doorway was read as solid wall, it goes on the wall its symbol
   stands against. The two leaves of a double door stay together.
+  A door much narrower than its symbol gets the symbol's width.
 - **Windows on top of windows:** overlapping windows on one line are merged.
 
 ### Built-in wardrobes (raster plans)
