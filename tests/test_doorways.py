@@ -6,7 +6,7 @@ np = pytest.importorskip("numpy")
 cv2 = pytest.importorskip("cv2")
 
 from app.cv.yolo_floorplan import (_doors_collide, _doorway_candidates, _on_wall_line,
-                                   assign_doorways)
+                                   assign_doorways, place_leftovers)
 
 PPM = 50.0  # 0.2 m walls are 10 px thick
 
@@ -75,3 +75,38 @@ def test_collisions_and_wall_lines():
     wall = corner_plan() > 0
     assert _on_wall_line(((110.0, 100.0), (159.0, 100.0)), wall, PPM)
     assert not _on_wall_line(((135.0, 120.0), (135.0, 170.0)), wall, PPM)  # in the room
+
+
+def test_a_door_whose_doorway_was_read_as_solid_wall_goes_on_that_wall():
+    """The closet door of a real plan: its own wall came out solid, so it was put in
+    the doorway of the door beside it."""
+    wall = corner_plan()
+    wall[160:210, 95:105] = 255                             # the side doorway is filled in
+    closet, gap = box(106, 114, 146, 154), ((110.0, 100.0), (160.0, 100.0))
+    ((ax, ay), (bx, by)), = place_leftovers([closet], [((106.0, 100.0), (146.0, 100.0))], [gap], wall, PPM)
+    assert ax == pytest.approx(100, abs=2) and bx == pytest.approx(100, abs=2)   # the middle of the wall
+    assert sorted((ay, by)) == pytest.approx([114, 154], abs=3)
+
+
+def test_a_door_in_nobodys_way_stays():
+    """Its leaf rests against a solid wall, but its place is its own (the WC of the log house)."""
+    wall = corner_plan()
+    wall[160:210, 95:105] = 255
+    own = ((110.0, 158.0), (150.0, 158.0))
+    assert place_leftovers([box(106, 114, 146, 154)], [own], [((110.0, 100.0), (160.0, 100.0))], wall, PPM) == [own]
+
+
+def test_a_colliding_door_with_no_wall_beside_it_stays():
+    own = ((200.0, 200.0), (250.0, 200.0))
+    assert place_leftovers([box(200, 200, 250, 250)], [own], [own], corner_plan(), PPM) == [own]
+
+
+def test_the_two_leaves_of_a_double_door_stay_together():
+    wall = corner_plan()
+    wall[160:210, 95:105] = 255
+    wall[95:105, 106:186] = 0                               # one wide doorway for both leaves
+    left, right = ((106.0, 100.0), (146.0, 100.0)), ((146.0, 100.0), (186.0, 100.0))
+    assert place_leftovers([box(106, 106, 146, 146)], [left], [right], wall, PPM, [box(146, 106, 186, 146)]) == [left]
+    # the same two spots, but the other door opens to the other side: not a pair
+    moved, = place_leftovers([box(106, 106, 146, 146)], [left], [right], wall, PPM, [box(146, 54, 186, 94)])
+    assert moved != left

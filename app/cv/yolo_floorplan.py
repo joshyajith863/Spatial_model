@@ -611,6 +611,74 @@ def assign_doorways(masks: list[np.ndarray], wall_mask: np.ndarray, ppm: float,
     return chosen
 
 
+def _side(mask: np.ndarray, segment) -> float:
+    """How far the symbol's middle lies to one side of the doorway's line (signed)."""
+    (ax, ay), (bx, by) = sorted(segment)
+    ys, xs = np.nonzero(mask)
+    return ((bx - ax) * (ys.mean() - ay) - (by - ay) * (xs.mean() - ax)) / max(math.hypot(bx - ax, by - ay), 1e-6)
+
+
+def _is_pair(mask, segment, other_mask) -> bool:
+    """Two leaves of one double door: side by side, opening to the same side."""
+    if not mask.any() or not other_mask.any():
+        return False
+    apart = np.logical_and(mask, other_mask).sum() < 0.1 * min((mask > 0).sum(), (other_mask > 0).sum())
+    return bool(apart and _side(mask, segment) * _side(other_mask, segment) > 0)
+
+
+def place_leftovers(masks, segments, others, wall_mask: np.ndarray, ppm: float, other_masks=None) -> list:
+    """Doors with no doorway of their own that stand in another door's (`others`): the
+    model painted the wall straight across theirs, so they go on the wall their symbol
+    stands against. All other doors, double ones too, stay where they are."""
+    taken = [(o, m) for o, m in zip(others, other_masks or [None] * len(others)) if o is not None]
+    out = []
+    for mask, segment in zip(masks, segments):
+        if segment is not None and any(_doors_collide(segment, o, ppm) and not (m is not None and _is_pair(mask, segment, m))
+                                       for o, m in taken):
+            moved = _against_wall(mask, wall_mask > 0, ppm)
+            if moved is not None and not any(_doors_collide(moved, o, ppm) for o, _ in taken):
+                segment = moved
+        out.append(segment)
+        if segment is not None:
+            taken.append((segment, mask))
+    return out
+
+
+def _against_wall(mask: np.ndarray, wall: np.ndarray, ppm: float):
+    """The side of a door symbol that stands against solid wall, moved to the middle of
+    that wall. The side closest to its wall wins; None when no side has one."""
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    box = cv2.boxPoints(cv2.minAreaRect(max(contours, key=cv2.contourArea)))
+    middle = box.mean(axis=0)
+    h, w = wall.shape
+    best = None
+    for i in range(4):
+        p, q = box[i], box[(i + 1) % 4]
+        length = float(np.hypot(*(q - p)))
+        if not (DOORWAY_MIN_M * ppm <= length <= DOORWAY_MAX_M * ppm):
+            continue
+        u = (q - p) / length
+        n = np.array([-u[1], u[0]])
+        if (middle - p) @ n > 0:
+            n = -n                                      # away from the symbol
+        along = p + u * np.arange(0.0, length, 1.0)[:, None]
+        solid = []
+        for off in range(int(0.45 * ppm) + 1):          # a gap of up to 0.15 m, then the wall
+            x, y = np.round(along + n * off).astype(int).T
+            inside = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+            solid.append(bool(inside.all() and wall[y, x].mean() >= 0.9))
+        if True not in solid[:int(0.15 * ppm) + 1]:
+            continue
+        first = solid.index(True)
+        last = first + (solid[first:] + [False]).index(False) - 1
+        if best is None or first < best[0]:
+            shift = n * (first + last) / 2
+            best = (first, tuple(map(float, p + shift)), tuple(map(float, q + shift)))
+    return best and best[1:]
+
+
 WINDOW_END_M = 0.35       # a window reaches to the wall end this close to it
 DOOR_GAP_SLACK = 1.3      # a doorway is at most this much wider than its symbol
 SPECK_M = 0.5             # shorter wall pieces must touch something
@@ -1162,6 +1230,7 @@ LINE_GAP_MIN_M = 0.6     # shorter gaps are bridge_openings' job
 LINE_GAP_MAX_M = 6.0     # longer stretches with nothing found are left alone
 GLASS_GREY = (120, 215)  # window fill: mid grey (room fill is lighter, wall ink darker)
 PAPER = 245              # brighter than this beside a wall = outside the building
+OUTSIDE_M = 0.9          # paper this far out as well: deeper than a wardrobe
 MIN_WINDOW_RUN_M = 0.4
 MIN_WALL_RUN_M = 0.05
 
@@ -1264,14 +1333,16 @@ def fill_line_gaps(fp, rgb, ppm: float, h: int) -> tuple[int, int]:
         offs = np.linspace(-half, half, 5)[None, :] + np.arange(-shift, shift + 1, dtype=float)[:, None]
         steps = int(dist * ppm)
         # Windows only in the outer wall: blank paper along one side of it.
-        side = th + 0.15 * ppm
+        # (Blank further out as well: a wardrobe is white too, but not that deep.)
         probe = np.linspace(0, steps, 9)
-        outside = False
-        for sgn in (1.0, -1.0):
-            xs = np.clip(np.round(px + dx * probe + sgn * nx * side).astype(int), 0, W - 1)
-            ys = np.clip(np.round(py + dy * probe + sgn * ny * side).astype(int), 0, H - 1)
-            if (gray[ys, xs] > PAPER).mean() >= 0.7:
-                outside = True
+
+        def blank(side: float) -> bool:
+            xs = np.clip(np.round(px + dx * probe + nx * side).astype(int), 0, W - 1)
+            ys = np.clip(np.round(py + dy * probe + ny * side).astype(int), 0, H - 1)
+            return (gray[ys, xs] > PAPER).mean() >= 0.7
+
+        near, far = th + 0.15 * ppm, th / 2 + OUTSIDE_M * ppm
+        outside = any(blank(sgn * near) and blank(sgn * far) for sgn in (1.0, -1.0))
         labels = []
         for k in range(steps + 1):
             cx, cy = px + dx * k, py + dy * k
@@ -1420,6 +1491,12 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
         for i, segment in zip(order, moved):
             if segment is not None:
                 placed[i][3] = segment
+        left = [i for i, segment in zip(order, moved) if segment is None]
+        again = place_leftovers([placed[i][2] for i in left], [placed[i][3] for i in left],
+                                [placed[i][3] for i in doors if i not in left], wall_mask, ppm,
+                                [placed[i][2] for i in doors if i not in left])
+        for i, segment in zip(left, again):
+            placed[i][3] = segment
 
     for kind, score, mask, segment in placed:
         if segment is None:

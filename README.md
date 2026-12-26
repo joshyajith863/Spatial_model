@@ -409,7 +409,8 @@ After either engine, `app/parsers/corners.py` tidies what reads as errors in 2D 
   one wall line, or that do not sit on a wall line at all, are placed again jointly: each side of
   each door symbol is read against the wall mask for a gap with wall carrying on in line, and
   every door takes its best gap that no other door has. A door already sitting in one of its own
-  gaps keeps it; the other one moves.
+  gaps keeps it; the other one moves. When its own doorway was read as solid wall, it goes on the wall its symbol
+  stands against. The two leaves of a double door stay together.
 - **Windows on top of windows:** overlapping windows on one line are merged.
 
 ### Built-in wardrobes (raster plans)

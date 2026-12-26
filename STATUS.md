@@ -86,7 +86,7 @@ python main.py serve --port 8000 --open
 
 ## How it was checked
 
-- 547 server tests and 5 groups of chat command tests pass.
+- 552 server tests and 5 groups of chat command tests pass.
 - Every command in the menu was run in a real browser (Chromium, drawing in software), with the example house and with
   real files: two DXF floors, an IFC model with two storeys, a PDF, an image, product photos, a 3D file.
 - Phone size (390 × 800) and full screen were checked the same way.

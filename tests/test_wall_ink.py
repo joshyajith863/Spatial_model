@@ -54,3 +54,18 @@ def test_open_stretch_of_an_outer_wall_is_read_as_window_and_wall():
     xs = sorted([win.start.x * PPM, win.end.x * PPM])
     assert abs(xs[0] - 300) <= 4 and abs(xs[1] - 450) <= 4
     assert walls >= 3  # wall before the glass, the glass's own wall, wall after it
+
+
+def test_the_front_of_a_white_wardrobe_is_not_a_window():
+    """White inside a grey room is a wardrobe, not the outside of the house."""
+    h = 400
+    img = np.full((400, 600, 3), 231, np.uint8)                          # a grey room
+    cv2.rectangle(img, (265, 100), (298, 300), (255, 255, 255), -1)      # the wardrobe, 0.65 m deep
+    cv2.rectangle(img, (255, 100), (264, 300), (40, 40, 40), -1)         # against a wall
+    cv2.rectangle(img, (297, 100), (304, 300), (150, 150, 150), -1)      # its front
+    to_m = lambda x, y: Point(x=x / PPM, y=(h - y) / PPM)
+    walls = [Wall(start=to_m(300, 50), end=to_m(300, 100), thickness_m=0.2),
+             Wall(start=to_m(100, 300), end=to_m(500, 300), thickness_m=0.2)]
+    fp = NormalizedFloorplan(source_format="raster", bounds=(0, 0, 12, 8), rooms=[], openings=[], walls=walls)
+    fill_line_gaps(fp, img, PPM, h)
+    assert fp.openings == []
