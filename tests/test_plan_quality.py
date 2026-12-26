@@ -224,6 +224,7 @@ def test_yolo_path_with_fake_model(tmp_path, monkeypatch, drop_window):
         def predict(self, *args, **kwargs):
             return [result]
 
+    monkeypatch.setattr(yf, "LOOKS", ((1.0, False),))      # the fake answers the same to a mirrored picture
     monkeypatch.setattr(yf, "resolve_weights", lambda weights=None: Path("fake.pt"))
     monkeypatch.setattr(yf, "_load_model", lambda weights, device: FakeModel())
 
@@ -236,6 +237,46 @@ def test_yolo_path_with_fake_model(tmp_path, monkeypatch, drop_window):
         added = [o for o in fp.openings if o.confidence == 0.5]
         assert len(added) == 1 and added[0].kind == "window"
         assert any("did not label" in w for w in fp.warnings)
+
+
+def _yolo_plan(path, ppm, monkeypatch, result):
+    from pathlib import Path
+
+    import app.cv.yolo_floorplan as yf
+
+    monkeypatch.setattr(yf, "LOOKS", ((1.0, False),))      # the fake answers the same to a mirrored picture
+    monkeypatch.setattr(yf, "resolve_weights", lambda weights=None: Path("fake.pt"))
+    monkeypatch.setattr(yf, "_load_model", lambda weights, device: type("M", (), {"predict": lambda *a, **k: [result]})())
+    return yf.parse_raster_yolo(path, pixels_per_meter=ppm, device="cpu")
+
+
+def test_door_swings_are_not_cut_out_of_the_rooms(tmp_path, monkeypatch):
+    path = F.write_png(tmp_path / "plan.png", ppm=50)
+    fp = _yolo_plan(path, 50, monkeypatch, _fake_yolo_result(path, 50, None))
+    inner = F.wall_polygons()          # the free space between the walls, doorways closed
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+    shut = [LineString(F.opening_endpoints(d)).buffer(0.1, cap_style=2) for d in F.DOORS + F.WINDOWS]
+    free = box(0, 0, 10, 7).difference(unary_union([inner, *shut]))
+    want = sorted(g.area for g in getattr(free, "geoms", [free]) if g.area > 1)
+    assert sorted(r.area_m2 for r in fp.rooms) == pytest.approx(want, rel=0.04)   # a pixel is 2 cm here
+    assert all(len(r.polygon) <= 8 for r in fp.rooms)      # straight sides, no bites
+
+
+def test_a_large_scan_is_read_smaller_but_keeps_its_scale(tmp_path, monkeypatch):
+    import cv2
+
+    import app.cv.yolo_floorplan as yf
+    small = F.write_png(tmp_path / "plan.png", ppm=50)
+    image = cv2.imread(str(small))
+    side = max(image.shape[:2])
+    large = tmp_path / "large.png"
+    cv2.imwrite(str(large), cv2.resize(image, None, fx=4, fy=4, interpolation=cv2.INTER_NEAREST))
+    monkeypatch.setattr(yf, "WORK_SIDE", side)
+    fp = _yolo_plan(large, 200, monkeypatch, _fake_yolo_result(small, 50, None))
+    assert fp.pixels_per_meter == pytest.approx(200)       # in pixels of the picture the user has
+    _assert_openings(fp, offset=(F.MARGIN_M, F.MARGIN_M))
+    assert len(fp.rooms) == 4
 
 
 # ---------------------------------------------------------------------------

@@ -449,7 +449,8 @@ def ridge_thickness(wall: np.ndarray) -> float:
     return float(2.0 * np.median(samples))
 
 
-def vectorize_walls(wall: np.ndarray, thickness_px: float | None = None) -> list[WallSeg]:
+def vectorize_walls(wall: np.ndarray, thickness_px: float | None = None,
+                    solid: bool = False) -> list[WallSeg]:
     """Wall mask -> straight wall segments with their own thickness.
 
     Plans are overwhelmingly axis-aligned, so horizontal and vertical runs are
@@ -458,6 +459,10 @@ def vectorize_walls(wall: np.ndarray, thickness_px: float | None = None) -> list
     stroke, thickness measured). That is what makes door/window gaps measurable
     and the 3D walls meet cleanly. Whatever is left (diagonal or curved walls)
     goes through the skeleton walk.
+
+    ``solid``: the mask comes from a trained model, so all of it is wall. Then
+    short thick pieces (piers between windows) and thick slanted walls are kept
+    too; in plain ink those are more often chimneys, fixtures and symbols.
     """
     binary = (wall > 0).astype(np.uint8)
     if not binary.any():
@@ -500,8 +505,141 @@ def vectorize_walls(wall: np.ndarray, thickness_px: float | None = None) -> list
             segments.append((a, b, local_t))
     # Filled blobs (hatched chimneys, fixtures, solid symbols) come out as
     # short bars far thicker than any wall run: not walls.
-    return [(a, b, th) for a, b, th in segments
-            if not (th > 2.0 * t and math.hypot(b[0] - a[0], b[1] - a[1]) < 3.0 * th)]
+    lines = [(a, b, th) for a, b, th in segments
+             if not (th > 2.0 * t and math.hypot(b[0] - a[0], b[1] - a[1]) < 3.0 * th)]
+    return _recover(binary, lines, t) if solid else lines
+
+
+RECOVER_ROUNDS = 6
+
+
+def _paint(shape, segments) -> np.ndarray:
+    """The segments as solid bars, 0/1."""
+    out = np.zeros(shape, np.uint8)
+    for a, b, th in segments:
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        d = b - a
+        n = float(np.hypot(*d))
+        if n < 1e-6:
+            continue
+        # fillPoly paints pixel centres and the edge itself: half a pixel in, all round.
+        along, side = d / n / 2, np.array([-d[1], d[0]]) / n * max(th - 1, 0) / 2
+        a, b = a - 0.5 + along, b - 0.5 - along
+        cv2.fillPoly(out, [np.round([a + side, b + side, b - side, a - side]).astype(np.int32)], 1)
+    return out
+
+
+def _largest_box(mask: np.ndarray) -> tuple[int, int, int, int]:
+    """Largest axis-aligned rectangle of ones: (x, y, w, h). Done at a reduced size."""
+    f = min(1.0, 160 / max(mask.shape))
+    small = mask if f == 1.0 else (cv2.resize(mask, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) > 0)
+    heights = np.zeros(small.shape[1] + 1, int)
+    best = (0, 0, 0, 0, 0)
+    for y, row in enumerate(np.asarray(small, bool)):
+        heights[:-1] = np.where(row, heights[:-1] + 1, 0)
+        stack: list[int] = []
+        for x, height in enumerate(heights):
+            while stack and heights[stack[-1]] >= height:
+                top = heights[stack.pop()]
+                left = stack[-1] + 1 if stack else 0
+                if top * (x - left) > best[0]:
+                    best = (int(top * (x - left)), left, y - top + 1, x - left, int(top))
+            stack.append(x)
+    return tuple(int(round(v / f)) for v in best[1:])
+
+
+def _recover(binary: np.ndarray, segments: list[WallSeg], t: float) -> list[WallSeg]:
+    """Add wall for the parts of the mask that no segment covers."""
+    grown = np.ones((5, 5), np.uint8)
+    least = 0.7 * t * t
+    boxes: list[tuple[float, float, float, float]] = []      # axis-aligned: their direction is settled last
+    slanted: list[WallSeg] = []
+    left = binary & (1 - cv2.dilate(_paint(binary.shape, segments), grown))
+    kernel = max(3, int(round(0.35 * t)))
+    for _ in range(RECOVER_ROUNDS):
+        left = cv2.morphologyEx(left, cv2.MORPH_OPEN, np.ones((kernel, kernel), np.uint8))
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(left, connectivity=4)
+        found = np.zeros_like(left)
+        any_new = False
+        for i in range(1, n):
+            x, y, w, h, area = (int(v) for v in stats[i])
+            if area < least:
+                continue
+            part = (labels[y:y + h, x:x + w] == i).astype(np.uint8)
+            contours, _ = cv2.findContours(part, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            (cx, cy), (rw, rh), angle = cv2.minAreaRect(max(contours, key=cv2.contourArea))
+            long, short = max(rw, rh) + 1, min(rw, rh) + 1
+            if rh > rw:
+                angle += 90
+            off_axis = abs((angle + 45) % 90 - 45)
+            any_new = True
+            if area >= 0.7 * w * h:
+                box = (x, y, w, h)
+            elif long > 2 * short and off_axis > 2 and area >= 0.7 * long * short:
+                u = np.array([math.cos(math.radians(angle)), math.sin(math.radians(angle))]) * long / 2
+                c = np.array([x + cx + 0.5, y + cy + 0.5])
+                slanted.append((tuple(map(float, c - u)), tuple(map(float, c + u)), float(area / long)))
+                found |= _paint(found.shape, slanted[-1:])
+                continue
+            else:                       # an L, a T, a bend: its biggest straight piece first
+                bx, by, bw, bh = _largest_box(part)
+                box = (x + bx, y + by, bw, bh)
+                if bw * bh < max(least, 0.2 * area):
+                    found[y:y + h, x:x + w] |= part
+                    for a, b in _walk_skeleton(_thin(part * 255), min_len_px=max(12.0, 1.5 * t), eps_px=2.0):
+                        slanted.append(((a[0] + x, a[1] + y), (b[0] + x, b[1] + y), ridge_thickness(part * 255) or t))
+                    continue
+            boxes.append(tuple(map(float, box)))
+            found[box[1]:box[1] + box[3], box[0]:box[0] + box[2]] = 1
+        if not any_new:
+            break
+        left &= 1 - cv2.dilate(found, grown)
+
+    # A pier is often as wide as it is long. It runs the way its wall runs: with the
+    # other pieces on its line.
+    flat = [(min(a[0], b[0]), max(a[0], b[0]), a[1], th) for a, b, th in segments if abs(a[1] - b[1]) < 1e-6]
+    tall = [(min(a[1], b[1]), max(a[1], b[1]), a[0], th) for a, b, th in segments if abs(a[0] - b[0]) < 1e-6]
+
+    def company(line: float, th: float, runs, same) -> float:
+        total = sum(hi - lo for lo, hi, c, q in runs if abs(c - line) < 0.35 * max(th, q) and 0.4 < q / th < 2.5)
+        return total + sum(size for c, q, size in same if abs(c - line) < 0.25 * th and 0.7 < q / th < 1.4)
+
+    out = list(segments) + slanted
+    for x, y, w, h in boxes:
+        others = [o for o in boxes if o != (x, y, w, h)]
+        if max(w, h) < 2.2 * min(w, h):
+            across = company(y + h / 2, h, flat, [(o[1] + o[3] / 2, o[3], o[2]) for o in others])
+            down = company(x + w / 2, w, tall, [(o[0] + o[2] / 2, o[2], o[3]) for o in others])
+            lies = across > down if across != down else w >= h
+        else:
+            lies = w >= h
+        out.append(((x, y + h / 2), (x + w, y + h / 2), h) if lies else ((x + w / 2, y), (x + w / 2, y + h), w))
+    return out
+
+
+def _bars(sub: np.ndarray, tol: float):
+    """Follow each bar of a component along its length: (columns, centres) of every one.
+    Two walls side by side, joined at an end, are two bars."""
+    edges = np.diff(np.pad(sub.astype(np.int8), ((1, 1), (0, 0))), axis=0)
+    cols, starts = np.nonzero(edges.T == 1)
+    _, ends = np.nonzero(edges.T == -1)
+    centres = (starts + ends) / 2.0
+    live: list[list] = []
+    done: list[list] = []
+    for col, centre in zip(cols.tolist(), centres.tolist()):
+        for bar in [b for b in live if col - b[0][-1] > 2]:
+            live.remove(bar)
+            done.append(bar)
+        near = [b for b in live if b[0][-1] < col and abs(b[2] - centre) <= tol]
+        if near:
+            bar = min(near, key=lambda b: abs(b[2] - centre))
+            bar[0].append(col)
+            bar[1].append(centre)
+            if len(bar[1]) % 16 == 0 or len(bar[1]) < 16:
+                bar[2] = float(np.median(bar[1]))
+        else:
+            live.append([[col], [centre], centre])
+    return [(np.array(c), np.array(m)) for c, m, _ in done + live]
 
 
 def _runs(mask: np.ndarray, t: float, min_len: int, source: np.ndarray) -> list[WallSeg]:
@@ -515,28 +653,13 @@ def _runs(mask: np.ndarray, t: float, min_len: int, source: np.ndarray) -> list[
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     for label in range(1, n):
         x, y, bw, bh, _area = (int(v) for v in stats[label])
-        sub = labels[y:y + bh, x:x + bw] == label
-        counts = sub.sum(axis=0)
-        cols = np.nonzero(counts)[0]
-        if cols.size == 0:
+        if bw < min_len:
             continue
-        first = np.argmax(sub, axis=0)
-        last = bh - 1 - np.argmax(sub[::-1], axis=0)
-        centre = (first + last + 1) / 2.0
-
         # Split where the centre line steps (two bars joined end to end).
-        tol = max(2.0, t / 2.0)
-        start = 0
-        groups = []
-        for k in range(1, cols.size + 1):
-            if (k == cols.size or cols[k] - cols[k - 1] > 2
-                    or abs(centre[cols[k]] - np.median(centre[cols[start:k]])) > tol):
-                groups.append(cols[start:k])
-                start = k
-        for group in groups:
-            if group.size == 0 or group[-1] - group[0] + 1 < min_len:
+        for group, centres in _bars(labels[y:y + bh, x:x + bw] == label, max(2.0, t / 2.0)):
+            if group[-1] - group[0] + 1 < min_len:
                 continue
-            yc = y + float(np.median(centre[group]))
+            yc = y + float(np.median(centres))
             thickness, yc = _measure_across(source, x + group, yc, t)
             out.append(((float(x + group[0]), yc), (float(x + group[-1] + 1), yc), thickness))
     return out

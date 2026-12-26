@@ -380,6 +380,19 @@ Printed dimensions are supported too: `POST .../calibrate` accepts the text itse
 `GET /api/blueprints/{id}/dimensions` lists the dimension strings OCR found so you can pick
 the one next to your two clicks.
 
+### Reading an image with the model
+
+1. **Several looks** (`app/cv/looks.py`). One pass squeezes the whole sheet into 640 px, and a small drawing or a thin
+   wall is lost. So the drawing is found first, cut out of the sheet, and read again larger and mirrored. Walls and
+   floors are averaged over the looks; a door or window seen in several counts once.
+2. **Walls** (`app/cv/raster.py`). The wall mask becomes straight pieces with a thickness. What the pieces do not cover
+   (piers between windows, slanted walls, blocks) is added; loose specks such as handwriting are left out.
+3. **Doors and windows** go into the gaps of the wall line. A window lies along its wall, from wall end to wall end.
+4. **Rooms** (`app/cv/rooms.py`) are the spaces between the finished walls with the doorways shut. The model's floor only
+   says which spaces are rooms, and where to divide one when a wall was missed.
+
+Scans over 2000 px are read at 2000 px. `scripts/eval_plans.py` scores the finished plan against labelled images.
+
 ### Cleaning up raster results
 
 After either engine, `app/parsers/corners.py` tidies what reads as errors in 2D and 3D:
@@ -390,6 +403,7 @@ After either engine, `app/parsers/corners.py` tidies what reads as errors in 2D 
   It is turned to lie along the wall (or the window line) it crosses, at most 1.2 m wide, and a
   window under it gives up that stretch. A doorway that only reaches into a wall at its end (a
   door right at a corner) does not cross it and is left alone.
+  A door across a gap between two walls or windows in line is turned into that gap.
 - **Doors at a corner (YOLO engine):** two doors on adjacent walls can both land on one wall,
   because a door symbol's leaf lies along the other wall. Doors that overlap or nearly touch on
   one wall line, or that do not sit on a wall line at all, are placed again jointly: each side of
@@ -493,6 +507,8 @@ glass**.
 
 - **Images unlike the training data** (hand sketches, heavy hatching) read worse. Try *use the OpenCV engine*, correct
   the rest in words, and calibrate the scale: without it, sizes are estimated from the wall thickness.
+- **Open-plan spaces** in an image come out as one room when no wall or door is drawn between, say, kitchen
+  and living room.
 - **DXF** needs walls that form closed loops to find rooms. Wrong unit in the file? Say *drawing units are mm*.
 - **Stairs, bathrooms and wardrobes** in images are found by shape. Coarse scans miss some, and look-alikes slip in.
 - **Room names in an image** need PaddleOCR and about a minute a page on a CPU.

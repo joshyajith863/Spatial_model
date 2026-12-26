@@ -86,7 +86,7 @@ python main.py serve --port 8000 --open
 
 ## How it was checked
 
-- 525 server tests and 5 groups of chat command tests pass.
+- 547 server tests and 5 groups of chat command tests pass.
 - Every command in the menu was run in a real browser (Chromium, drawing in software), with the example house and with
   real files: two DXF floors, an IFC model with two storeys, a PDF, an image, product photos, a 3D file.
 - Phone size (390 × 800) and full screen were checked the same way.
@@ -97,6 +97,17 @@ The YOLO model on the 748 CubiCasa5K validation plans, and OpenCV without a mode
 |---|---|---|---|---|---|
 | YOLO11n-seg | 0.864 | 0.586 | 0.737 | 0.724 | 0.728 |
 | OpenCV | | 0.430 | | | |
+
+The finished plan, as the user gets it (`scripts/eval_plans.py`: F1, 1 is perfect), on 180 of those plans that were not
+looked at while the reader was improved in December 2026:
+
+| | walls | rooms | doors | windows | time per plan |
+|---|---|---|---|---|---|
+| before | 0.918 | 0.734 | 0.834 | 0.794 | 2.6 s |
+| now | 0.936 | 0.737 | 0.853 | 0.851 | 3.8 s |
+
+Rooms hardly moved: most misses are open-plan spaces that the labels divide by use, with no wall drawn between them.
+The same dataset trained the model, so plans in another style will score lower.
 
 Training on from the 39-epoch checkpoint made it worse (stripped checkpoints carry no optimiser state). If you train
 again, do it in one go and resume only from a full `last.pt`.
@@ -117,6 +128,7 @@ again, do it in one go and resume only from a full `last.pt`.
 - [ ] Moving furniture by hand inside VR
 - [ ] Augmented reality on a phone
 - [ ] Averaging missing or contradicting measurements with the language model
+- [ ] Images: open-plan kitchen and living room come out as one room
 - [ ] Some wardrobe cells in log-house plans are missed
 - [ ] Plans are lost when the server restarts (kept in memory)
 - [ ] No log-in: for a trusted network only

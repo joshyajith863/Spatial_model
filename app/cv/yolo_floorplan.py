@@ -5,9 +5,9 @@ The OpenCV path (`app.cv.raster`) asks "which ink is thick enough to be a wall?"
 This path asks the trained model instead, which also knows doors and windows:
 
     load_raster()          image (or PDF page @ ~200 DPI) -> RGB array
-    predict()              one YOLO11-seg pass: floor / wall / door / window masks
+    look()                 a few YOLO11-seg passes, put together (looks.py): floor / wall / door / window masks
     wall centrelines       straight runs with measured thickness (raster.vectorize_walls)
-    rooms                  floor mask minus walls and doors -> components -> polygons
+    rooms                  the space between the final walls, where the model saw floor (rooms.py)
     openings               door/window masks -> the wall gap they sit in (else mask long axis);
                            wall gaps the model missed are classified from the image
 
@@ -35,8 +35,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from shapely import STRtree
+from shapely.geometry import LineString
 
 from app.cv import raster
+from app.cv.looks import LOOKS, look
+from app.cv.rooms import rooms_between
 from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
 from app.parsers.openings import find_wall_gaps, nearest_wall_index
 
@@ -80,6 +84,7 @@ CLASSES = ("floor", "wall", "door", "window")
 
 DEFAULT_CONF = 0.25
 DEFAULT_IMGSZ = 640          # training resolution of the current checkpoint
+WORK_SIDE = 2000             # px; larger scans are read at this size
 DOOR_BARRIER_FRAC = 0.004    # dilate door masks by this * min(h, w) before splitting rooms
 MIN_SEGMENT_FRAC = 0.005     # drop skeleton fragments shorter than this * max(h, w)
 OPENING_MERGE_M = 0.35       # two door/window detections closer than this are one opening
@@ -347,10 +352,10 @@ def _wall_gap_segment(
     if len(nearby) < 2:
         return None
 
-    distance = cv2.distanceTransform(cv2.bitwise_not(door_mask), cv2.DIST_L2, 5)
+    off = _distance_to(door_mask, 4)
 
     def out_of_mask(x: float, y: float) -> bool:
-        return distance[_clamp(y, h), _clamp(x, w)] > 3.0
+        return off(x, y) > 3.0
 
     best: tuple[float, tuple[float, float], tuple[float, float]] | None = None
     for i, a in enumerate(nearby):
@@ -359,7 +364,7 @@ def _wall_gap_segment(
             if not (0.3 * ppm <= length <= 3.0 * ppm):
                 continue
             mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
-            if distance[_clamp(my, h), _clamp(mx, w)] > 3.0:
+            if off(mx, my) > 3.0:
                 continue  # gap does not run through this door
             if not (out_of_mask(*a) and out_of_mask(*b)):
                 continue  # both ends must start in the wall, not inside the mask
@@ -606,6 +611,83 @@ def assign_doorways(masks: list[np.ndarray], wall_mask: np.ndarray, ppm: float,
     return chosen
 
 
+WINDOW_END_M = 0.35       # a window reaches to the wall end this close to it
+DOOR_GAP_SLACK = 1.3      # a doorway is at most this much wider than its symbol
+SPECK_M = 0.5             # shorter wall pieces must touch something
+
+
+def window_segment(polygon, wall_segs, ppm: float):
+    """A window lies along its mask, on the line of the wall it sits in, from wall end to
+    wall end. None when the mask is too square to say which way it runs."""
+    pts = np.asarray(polygon, np.float32).reshape(-1, 2)
+    if len(pts) < 3:
+        return None
+    centre, (rw, rh), angle = cv2.minAreaRect(pts)
+    long, short = max(rw, rh), min(rw, rh)
+    if long < max(2.0, 1.3 * short):
+        return None
+    angle = (angle + (90 if rh > rw else 0)) % 180
+    if abs((angle + 45) % 90 - 45) < 10:
+        angle = round(angle / 90) * 90          # drawn straight, seen a little askew
+    c, u = np.array(centre, float), np.array([math.cos(math.radians(angle)), math.sin(math.radians(angle))])
+    n = np.array([-u[1], u[0]])
+    along = (pts - c) @ u
+    lo, hi = float(along.min()), float(along.max())
+    best, line = None, 0.0
+    beside = []
+    for a, b, th in wall_segs:
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        d = b - a
+        if abs(float(d @ n)) > 0.17 * float(np.hypot(*d)):
+            continue                            # another direction
+        off = float(((a + b) / 2 - c) @ n)
+        if abs(off) > max(th, short) / 2 + 0.05 * ppm:
+            continue
+        s, e = sorted((float((a - c) @ u), float((b - c) @ u)))
+        beside.append((s, e))
+        gap = max(0.0, s - hi, lo - e)
+        if best is None or gap < best:
+            best, line = gap, off
+    reach = WINDOW_END_M * ppm
+    ends = [e for _, e in beside if abs(e - lo) <= reach]
+    starts = [s for s, _ in beside if abs(s - hi) <= reach]
+    lo2 = min(ends, key=lambda v: abs(v - lo), default=lo)
+    hi2 = min(starts, key=lambda v: abs(v - hi), default=hi)
+    if hi2 - lo2 < 0.5 * (hi - lo):
+        lo2, hi2 = lo, hi
+    if best is not None and best > 1.5 * ppm:
+        line = 0.0
+    c = c + n * line
+    p, q = c + u * lo2, c + u * hi2
+    return tuple(map(float, np.round(p, 4))), tuple(map(float, np.round(q, 4)))
+
+
+def drop_specks(wall_segs, openings, ppm: float):
+    """Leave out short bits of wall that touch neither a wall nor a door or window
+    (`openings`: their outlines): handwriting, dashes and symbols."""
+    def size(seg):
+        return math.hypot(seg[1][0] - seg[0][0], seg[1][1] - seg[0][1])
+
+    def outline(a, b, th):
+        return LineString([a, b]).buffer(max(th, 1.0) / 2, cap_style=2)
+
+    solid = [i for i, x in enumerate(wall_segs) if size(x) >= SPECK_M * ppm]
+    doubt = [i for i in range(len(wall_segs)) if i not in set(solid)]
+    if not doubt or not solid:
+        return list(wall_segs)
+    shapes = {i: outline(*wall_segs[i]) for i in range(len(wall_segs))}
+    near = [LineString(np.vstack([o, o[:1]])) for o in (np.asarray(o, float).reshape(-1, 2) for o in openings) if len(o) > 1]
+    keep = set(solid)
+    fresh = [shapes[i] for i in solid] + near
+    while fresh and doubt:                      # a piece touching a kept piece is kept as well
+        tree = STRtree(fresh)
+        hit = [i for i in doubt if len(tree.query(shapes[i], predicate="dwithin", distance=0.2 * ppm))]
+        keep.update(hit)
+        doubt = [i for i in doubt if i not in keep]
+        fresh = [shapes[i] for i in hit]
+    return [x for i, x in enumerate(wall_segs) if i in keep]
+
+
 def _gap_in_mask(mask: np.ndarray, gaps, taken: list[bool], reach_px: float = 4.0):
     """The untaken wall gap whose midpoint lies in (or touches) the mask; the
     one nearest the mask's centroid wins. Marks it taken."""
@@ -613,14 +695,14 @@ def _gap_in_mask(mask: np.ndarray, gaps, taken: list[bool], reach_px: float = 4.
     if xs.size == 0 or not gaps:
         return None
     h, w = mask.shape
-    distance = cv2.distanceTransform(cv2.bitwise_not(mask), cv2.DIST_L2, 5)
+    off = _distance_to(mask, int(reach_px) + 2)
     cx, cy = float(xs.mean()), float(ys.mean())
     best, best_d = None, math.inf
     for index, gap in enumerate(gaps):
         if taken[index]:
             continue
         mx, my = gap.midpoint
-        if distance[_clamp(my, h), _clamp(mx, w)] > reach_px:
+        if off(mx, my) > reach_px:
             continue
         d = math.hypot(mx - cx, my - cy)
         if d < best_d:
@@ -629,6 +711,33 @@ def _gap_in_mask(mask: np.ndarray, gaps, taken: list[bool], reach_px: float = 4.
         return None
     taken[best] = True
     return gaps[best].start, gaps[best].end
+
+
+def too_wide(segment, mask: np.ndarray) -> bool:
+    """Is this gap much wider than the door symbol drawn at it?"""
+    if segment is None:
+        return False
+    (ax, ay), (bx, by) = segment
+    length = math.hypot(bx - ax, by - ay)
+    ys, xs = np.nonzero(mask)
+    if length < 1e-6 or xs.size == 0:
+        return False
+    along = (xs * (bx - ax) + ys * (by - ay)) / length
+    return length > DOOR_GAP_SLACK * float(along.max() - along.min() + 1)
+
+
+def _distance_to(mask: np.ndarray, pad: int):
+    """(x, y) -> px to the mask; anything over `pad` away is just "far"."""
+    h, w = mask.shape
+    x, y, bw, bh = cv2.boundingRect(mask)
+    x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(w, x + bw + pad), min(h, y + bh + pad)
+    near = cv2.distanceTransform(cv2.bitwise_not(mask[y0:y1, x0:x1]), cv2.DIST_L2, 5)
+
+    def off(px: float, py: float) -> float:
+        i, j = _clamp(py, h) - y0, _clamp(px, w) - x0
+        return float(near[i, j]) if 0 <= i < near.shape[0] and 0 <= j < near.shape[1] else math.inf
+
+    return off
 
 
 def _clamp(value: float, size: int) -> int:
@@ -654,16 +763,19 @@ def parse_raster_yolo(
         raise ValueError("pixels_per_meter must be positive")
 
     rgb = raster.load_raster(path, dpi=dpi)
+    # The masks are far coarser than a large scan: work at a sensible size. Metres
+    # come out the same; only pixels_per_meter is turned back at the end.
+    shrink = min(1.0, WORK_SIDE / max(rgb.shape[:2]))
+    if shrink < 1.0:
+        rgb = cv2.resize(rgb, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+        pixels_per_meter = pixels_per_meter * shrink if pixels_per_meter else None
     h, w = rgb.shape[:2]
     weights_path = resolve_weights(weights)
     model = _load_model(weights_path, _resolve_device(device))
 
     # Ultralytics treats numpy input as BGR (it flips channels internally).
     with _PREDICT_LOCK:
-        result = model.predict(
-            cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
-            imgsz=int(imgsz), conf=float(conf), retina_masks=True, verbose=False,
-        )[0]
+        result = look(model, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), class_lookup, float(conf), int(imgsz), LOOKS)
     masks = masks_by_class(result, (h, w))
 
     wall_mask = masks["wall"]
@@ -676,9 +788,9 @@ def parse_raster_yolo(
     # Straight wall runs with measured thickness (raster.vectorize_walls): the
     # skeleton walk left wobbly, broken centre lines on blobby model masks.
     thickness_px = raster.ridge_thickness(wall_mask)
-    min_len = max(12.0, MIN_SEGMENT_FRAC * max(h, w))
+    min_len = min(max(12.0, MIN_SEGMENT_FRAC * max(h, w)), max(8.0, thickness_px))
     wall_segs = [
-        (a, b, th) for a, b, th in raster.vectorize_walls(wall_mask, thickness_px)
+        (a, b, th) for a, b, th in raster.vectorize_walls(wall_mask, thickness_px, solid=True)
         if math.hypot(b[0] - a[0], b[1] - a[1]) >= min_len
     ]
     segments = [(a, b) for a, b, _ in wall_segs]
@@ -696,12 +808,19 @@ def parse_raster_yolo(
         ppm = thickness_px / assumed_wall_m if thickness_px > 0 else 50.0
         ppm = float(min(max(ppm, 5.0), 1000.0))
         warnings.append(
-            f"Scale uncalibrated: estimated {ppm:.1f} px/m from median wall thickness "
+            f"Scale uncalibrated: estimated {ppm / shrink:.1f} px/m from median wall thickness "
             f"(assumed {assumed_wall_m:.2f} m). Provide pixels_per_meter to override."
         )
 
     def to_plan(x_px: float, y_px: float) -> tuple[float, float]:
         return (x_px / ppm, (h - y_px) / ppm)
+
+    if result.masks is not None:
+        lookup = class_lookup(result)
+        marks = [p for p, c in zip(result.masks.xy, result.boxes.cls.cpu().numpy())
+                 if lookup.get(int(c)) in ("door", "window")]
+        wall_segs = drop_specks(wall_segs, marks, ppm)
+        segments = [(a, b) for a, b, _ in wall_segs]
 
     walls = []
     for a, b, th in wall_segs:
@@ -736,12 +855,15 @@ def parse_raster_yolo(
         ))
 
     # --- openings ---------------------------------------------------------
-    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments)
+    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments, wall_segs)
     missed = _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm, wall_mask)
     missed = [o for o in missed if o.kind != "door" or o.width_m <= MISSED_DOOR_MAX_M]
+    # The leaf of an open door is a pair of lines too: not a window.
+    missed = [o for o in missed if o.kind != "window" or not masks["door"][
+        _clamp(h - (o.start.y + o.end.y) / 2 * ppm, h), _clamp((o.start.x + o.end.x) / 2 * ppm, w)]]
     openings += missed
     # A door or window lying on solid drawn wall is not one (model noise).
-    kept = [o for o in openings if not _on_solid_ink(o, rgb, ppm, h)]
+    kept = [o for o in openings if o.confidence >= SURE or not _on_solid_ink(o, rgb, ppm, h)]
     on_ink = len(openings) - len(kept)
     openings = kept
 
@@ -774,6 +896,22 @@ def parse_raster_yolo(
     from app.parsers.corners import tidy as _tidy_corners
     warnings.extend(_tidy_corners(_probe))
     walls, openings = _probe.walls, _probe.openings
+
+    # The rooms above only told inside from outside. Now that the walls and
+    # doorways are settled, the rooms are the spaces between them.
+    def _px(p):
+        return (p.x * ppm, h - p.y * ppm)
+
+    lines = [(_px(x.start), _px(x.end), (x.thickness_m or assumed_wall_m) * ppm) for x in walls]
+    shut = [(_px(o.start), _px(o.end), (walls[o.wall_index].thickness_m if o.wall_index is not None
+                                        and o.wall_index < len(walls) else None or 0.1) * ppm) for o in openings]
+    settled = []
+    for i, ring in enumerate(rooms_between(lines, shut, floor, masks["door"], free, min_area_px)):
+        pts = [Point(x=px, y=py) for px, py in (to_plan(float(x), float(y)) for x, y in ring)]
+        area_m2 = raster._polygon_area_m2(pts)
+        if area_m2 > 0:
+            settled.append(Room(id=f"room_{i}", label=None, polygon=pts, area_m2=round(area_m2, 3), inferred=True))
+    rooms = settled or rooms
     if _walls_out or _walls_cut or _openings_out:
         warnings.append(
             f"Outside the rooms (terrace, canopy or site lines): dropped {_walls_out} walls, "
@@ -850,7 +988,7 @@ def parse_raster_yolo(
         openings=openings,
         stairs=stairs,
         fixtures=fixtures,
-        pixels_per_meter=ppm,
+        pixels_per_meter=ppm / shrink,
         warnings=warnings,
     )
     # Built-in wardrobes: rows of cabinet cells against a wall.
@@ -952,6 +1090,7 @@ def extend_walls_along_ink(wall_segs, rgb, max_frac: float = 0.5):
 
 
 MISSED_DOOR_MAX_M = 1.3   # wider unlabelled gaps are open passages, not doors
+SURE = 0.35               # a door or window this certain stays, even on hatched ink
 ON_INK_FRAC = 0.7         # share of an opening's length on solid ink that makes it wall
 
 
@@ -1025,6 +1164,9 @@ GLASS_GREY = (120, 215)  # window fill: mid grey (room fill is lighter, wall ink
 PAPER = 245              # brighter than this beside a wall = outside the building
 MIN_WINDOW_RUN_M = 0.4
 MIN_WALL_RUN_M = 0.05
+
+
+LINE_WALL_MAX_M = 0.6      # thicker is a block, not a wall
 
 
 def _line_gaps(fp, lo: float, hi: float):
@@ -1110,6 +1252,8 @@ def fill_line_gaps(fp, rgb, ppm: float, h: int) -> tuple[int, int]:
     H, W = gray.shape
     walls_added = windows_added = 0
     for end, d, dist, t in _line_gaps(fp, LINE_GAP_MIN_M, LINE_GAP_MAX_M):
+        if t > LINE_WALL_MAX_M:
+            continue                            # a chimney or a pillar has no line to follow
         th = t * ppm
         # Pixel frame: y down.
         px, py = end[0] * ppm, h - end[1] * ppm
@@ -1188,7 +1332,7 @@ def _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm,
 
 
 def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
-                          segments) -> list[Opening]:
+                          segments, wall_segs=()) -> list[Opening]:
     """Door/window masks -> deduplicated Opening segments in plan coordinates."""
     if result.masks is None or result.boxes is None or len(result.boxes) == 0:
         return []
@@ -1224,7 +1368,9 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
         # Prefer the wall-gap witness; fall back to the mask's own long axis.
         mask = np.zeros((img_h, img_w), np.uint8)
         cv2.fillPoly(mask, [np.round(np.asarray(polygon)).astype(np.int32)], 255)
-        segment = _gap_in_mask(mask, gaps, taken)
+        segment = window_segment(polygon, wall_segs, ppm) if kind == "window" and wall_segs else None
+        if segment is None:
+            segment = _gap_in_mask(mask, gaps, taken)
         if segment is None and endpoints:
             segment = _wall_gap_segment(mask, endpoints, ppm)
         if segment is None:
@@ -1251,7 +1397,7 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
 
     for i in doors:
         seg = placed[i][3]
-        if seg is None or not _on_wall_line(seg, wall, ppm):
+        if seg is None or not _on_wall_line(seg, wall, ppm) or (too_wide(seg, placed[i][2]) and not fits(i)):
             redo.add(i)
     for n, i in enumerate(doors):
         for j in doors[n + 1:]:

@@ -202,6 +202,7 @@ def close_gaps(fp: NormalizedFloorplan, max_m: float = GAP_MAX_M) -> int:
     return closed
 
 
+GAP_DOOR_M = (0.6, 1.6)   # a gap between two walls or windows in line that can hold a door
 DOOR_MAX_M = 1.2  # a door turned onto its wall keeps at most this width
 
 
@@ -212,6 +213,24 @@ def _lines(fp: NormalizedFloorplan, skip):
     for index, other in enumerate(fp.openings):
         if other is not skip and other.kind == "window":
             yield ("window", index, (other.start.x, other.start.y), (other.end.x, other.end.y))
+
+
+def _gap_lines(fp: NormalizedFloorplan, skip):
+    """Doorway-sized stretches between two walls or windows on one line."""
+    pieces = [(c, d) for _, _, c, d in _lines(fp, skip) if math.dist(c, d) > 0.2]
+    for n, (c, d) in enumerate(pieces):
+        length = math.dist(c, d)
+        s_ = ((d[0] - c[0]) / length, (d[1] - c[1]) / length)
+        for e, f in pieces[n + 1:]:
+            if _angle(s_, e, f) > 5.0:
+                continue
+            offs = [abs((q[0] - c[0]) * s_[1] - (q[1] - c[1]) * s_[0]) for q in (e, f)]
+            if max(offs) > 0.15:
+                continue
+            lo, hi = sorted((q[0] - c[0]) * s_[0] + (q[1] - c[1]) * s_[1] for q in (e, f))
+            a, b = (length, lo) if lo > length else (hi, 0.0)
+            if GAP_DOOR_M[0] <= b - a <= GAP_DOOR_M[1]:
+                yield tuple((c[0] + s_[0] * t, c[1] + s_[1] * t) for t in (a, b))
 
 
 def _angle(r, c, d) -> float:
@@ -243,6 +262,8 @@ def align_crossing_openings(fp: NormalizedFloorplan, min_angle_deg: float = 45.0
                      for _, _, c, d in lines if math.dist(c, d) > 1e-6)
         margin = min(0.25, 0.25 * length) if square else 0.0
         best = None
+        if opening.kind == "door":
+            lines += [("gap", None, c, d) for c, d in _gap_lines(fp, opening)]
         for kind, index, c, d in lines:
             lw = math.dist(c, d)
             if lw < 1e-6:
@@ -257,21 +278,24 @@ def align_crossing_openings(fp: NormalizedFloorplan, min_angle_deg: float = 45.0
             t, u = hit
             if not (margin <= t <= length - margin and -0.05 <= u <= lw + 0.05):
                 continue  # does not actually cross it
-            score = (kind == "wall", angle)
+            score = (kind != "window", angle)
             if best is None or score > best[0]:
                 best = (score, kind, index, c, s_, u, lw)
         if best is None:
             continue
         _, kind, index, c, s_, u, lw = best
         width = min(opening.width_m, DOOR_MAX_M) if opening.kind == "door" else opening.width_m
+        if kind == "gap":
+            width = lw                          # the door fills its gap
         half = width / 2
-        if kind == "wall":
+        if kind != "window":
             u = min(max(u, half), lw - half) if lw > 2 * half else lw / 2
         cx, cy = c[0] + s_[0] * u, c[1] + s_[1] * u
         opening.start = Point(x=round(cx - s_[0] * half, 4), y=round(cy - s_[1] * half, 4))
         opening.end = Point(x=round(cx + s_[0] * half, 4), y=round(cy + s_[1] * half, 4))
         opening.width_m = round(width, 3)
-        opening.wall_index = index if kind == "wall" else fp.openings[index].wall_index
+        if kind != "gap":
+            opening.wall_index = index if kind == "wall" else fp.openings[index].wall_index
         turned += 1
     if turned:
         _cut_windows_under_doors(fp)
