@@ -142,6 +142,7 @@ class EditResult:
 ROOM_TYPES = {
     "living room": "Living Room", "living": "Living Room", "lounge": "Living Room",
     "sitting room": "Living Room", "family room": "Living Room",
+    "great room": "Living Room",
     "kitchen": "Kitchen", "kitchenette": "Kitchenette",
     "dining room": "Dining Room", "dining": "Dining Room",
     "bedroom": "Bedroom", "master bedroom": "Bedroom", "guest room": "Bedroom",
@@ -210,10 +211,13 @@ def canonical_label(text: str) -> str:
 
 
 def label_type(label: str | None) -> str | None:
-    """'Bathroom 2' -> 'Bathroom', 'Living Room and Kitchen' -> 'Living Room'."""
+    """'Bathroom 2' -> 'Bathroom', 'Living Room and Kitchen' -> 'Living Room'. A room that is
+    several things at once is a living room if that is one of them, else the first."""
     if not label:
         return None
-    return re.sub(r"\s+\d+$", "", label.split(" and ")[0])
+    parts = [re.sub(r"\s+\d+$", "", p.strip()) for p in re.split(r"\s+(?:and|with)\s+|\s*[,/&]\s*", label, flags=re.I) if p.strip()]
+    kinds = [ROOM_TYPES.get(p.lower(), p) for p in parts]
+    return "Living Room" if "Living Room" in kinds else (kinds or [label])[0]
 
 
 # --- references --------------------------------------------------------------

@@ -521,7 +521,10 @@ glass**.
   the rest in words, and calibrate the scale: without it, sizes are estimated from the wall thickness.
 - **Open-plan spaces** in an image come out as one room when no wall or door is drawn between, say, kitchen
   and living room.
-- **DXF** needs walls that form closed loops to find rooms. Wrong unit in the file? Say *drawing units are mm*.
+- **DXF** needs walls that form closed loops to find rooms. A unit in the file that gives an impossible building
+  (a house 80 cm wide) is corrected by itself, with a note; still wrong? Say *drawing units are mm*. Doors and windows
+  are found from their blocks, swings, panes, layers, tags (`D1`, `W3`) and US size codes (`2668`); an opening
+  drawn with none of these is left as a gap.
 - **Stairs, bathrooms and wardrobes** in images are found by shape. Coarse scans miss some, and look-alikes slip in.
 - **Room names in an image** need PaddleOCR and about a minute a page on a CPU.
 - **Light, air, improvements and cost are estimates** for comparing options: not a compliance check, not a quotation.

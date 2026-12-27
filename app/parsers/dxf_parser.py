@@ -26,6 +26,8 @@ from shapely.geometry import LineString, MultiLineString, Point as SPoint, Polyg
 from shapely.ops import polygonize, unary_union
 
 from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
+from app.parsers.dxf_names import own_name, room_name, wall_layer_test
+from app.parsers.dxf_solid import Text, read_solid
 from app.parsers.openings import find_wall_gaps, nearest_wall_index
 
 # ezdxf $INSUNITS code -> metres per unit
@@ -39,6 +41,7 @@ ROOM_KEYS = ("room", "space", "area")
 # Matched against the *start* of each word of a layer/block name, so "WIN1" and
 # "A-GLAZ" match but "DRAWING" does not.
 DOOR_WORDS = ("door", "tuer", "tür", "porte", "puerta", "deur", "dør", "dorr")
+OPENING_WORDS = ("opening", "header", "lintel")     # a door or a window: the drawing says which elsewhere
 WINDOW_WORDS = ("window", "win", "glaz", "glass", "fenster", "fenetre", "ventana", "raam")
 
 # Door openings are gaps in the wall linework. Extending each wall end by half a
@@ -68,12 +71,56 @@ def _words(name: str) -> list[str]:
 
 
 def _opening_kind(*names: str) -> str | None:
-    words = [w for name in names if name for w in _words(name)]
+    words = [w for name in names if name for w in _words(own_name(name))]
     if any(w.startswith(k) for w in words for k in DOOR_WORDS):
         return "door"
     if any(w.startswith(k) for w in words for k in WINDOW_WORDS):
         return "window"
     return None
+
+
+def _on_opening_layer(layer: str) -> bool:
+    return any(w.startswith(OPENING_WORDS) for w in _words(own_name(layer)))
+
+
+UNIT_NAMES = {0.001: "millimetres", 0.01: "centimetres", 1.0: "metres", 0.0254: "inches", 0.3048: "feet"}
+FEET_INCHES = re.compile(r"\d+\s*'\s*-?\s*\d*|\d+\s*\"")
+
+
+def _true_scale(msp, scale: float, is_wall) -> float:
+    """The stated scale, or the one that makes this a building when the stated one cannot be:
+    walls 2 to 150 m across, doors with a leaf of 0.45 to 1.35 m."""
+    xs, ys, leaves, feet = [], [], [], 0
+    for top in msp:
+        for e, layer, _ in _iter_flat(top):
+            t = e.dxftype()
+            if t in ("LINE", "LWPOLYLINE", "POLYLINE") and is_wall(layer):
+                if t == "LINE":
+                    pts = [e.dxf.start, e.dxf.end]
+                elif t == "LWPOLYLINE":
+                    pts = [Point(x=q[0], y=q[1]) for q in e.get_points()]
+                else:
+                    pts = [v.dxf.location for v in e.vertices]
+                xs += [q.x for q in pts]
+                ys += [q.y for q in pts]
+            elif t == "ARC" and 75 <= (e.dxf.end_angle - e.dxf.start_angle) % 360.0 <= 105:
+                leaves.append(e.dxf.radius)
+            elif t in ("TEXT", "MTEXT"):
+                feet += bool(FEET_INCHES.search(e.plain_text()))
+    if not xs:
+        return scale
+    size = max(max(xs) - min(xs), max(ys) - min(ys))
+    leaves.sort()
+    leaf = leaves[len(leaves) // 2] if leaves else None
+
+    def fits(s, most):
+        return 2.0 <= size * s <= most
+    if fits(scale, 500.0):
+        return scale
+    order = (0.0254, 0.3048, 0.001, 0.01, 1.0) if feet >= 2 else (0.001, 1.0, 0.0254, 0.01, 0.3048)
+    good = [s for s in order if fits(s, 150.0)]
+    swing = [s for s in good if leaf and 0.45 <= leaf * s <= 1.35]
+    return (swing or good or [scale])[0]
 
 
 def list_layers(path: str) -> list[str]:
@@ -184,12 +231,23 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
         if not warnings:
             warnings.append("DXF has no unit info; assumed millimetres. Verify scale.")
 
-    def is_wall(l): return l in wall_layers if wall_layers else _is(l, WALL_KEYS)
+    if wall_layers:
+        def is_wall(l): return l in wall_layers
+    else:
+        is_wall = wall_layer_test([l.dxf.name for l in doc.layers] + [
+            e.dxf.layer for block in doc.blocks for e in block if e.dxf.hasattr("layer")])
+    if not units:
+        real = _true_scale(msp, scale, is_wall)
+        if real != scale:
+            warnings.append(f"The file says {UNIT_NAMES.get(scale, 'other units')}, but that gives a building of an "
+                            f"impossible size; read as {UNIT_NAMES[real]}. Pass ?units=mm|cm|m|in|ft to override.")
+            scale = real
     def is_room(l): return l in room_layers if room_layers else _is(l, ROOM_KEYS)
 
     segs: list[tuple] = []
     room_polys: list[Polygon] = []
-    texts: list[tuple[str, float, float]] = []
+    texts: list[Text] = []
+    aux: list[list[tuple[float, float]]] = []        # linework on opening / lintel layers
     # Door/window elements: kind -> list of (key, list of polylines). Entities of
     # one INSERT share a key; loose entities are clustered afterwards.
     block_elements: dict[tuple, dict] = {}
@@ -249,26 +307,16 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
                         arcs.append((pts, (e.dxf.center.x * scale, e.dxf.center.y * scale), radius))
                         loose["door"].append(pts)
             elif t in ("TEXT", "MTEXT"):
-                txt = e.dxf.text if t == "TEXT" else e.plain_text()
-                ins = e.dxf.insert
+                txt = e.plain_text()
                 if txt.strip():
-                    texts.append((txt.strip(), ins.x * scale, ins.y * scale))
+                    texts.append(_middle(e, txt.strip(), scale))
+            if _on_opening_layer(layer) and t in ("LINE", "LWPOLYLINE", "POLYLINE"):
+                pts = _points_of(e, scale)
+                if pts:
+                    aux.append(pts)
 
     if not segs and not room_polys:
         raise ValueError(f"No walls or rooms found. Layers in file: {list_layers(path)}")
-
-    paired = _pair_wall_faces(segs)
-    if paired is not None:
-        centrelines, leftovers = paired
-        walls = [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1]),
-                      thickness_m=round(t, 3)) for a, b, t in centrelines]
-        walls += [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])) for a, b in leftovers]
-        warnings.append(
-            f"Double-line walls: {len(centrelines)} wall centre lines with measured "
-            "thickness built from paired face lines."
-        )
-    else:
-        walls = [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])) for a, b in segs]
 
     # --- doors / windows -------------------------------------------------
     elements = list(block_elements.values())
@@ -280,7 +328,35 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
                     element["arcs"].append((centre, pts))
             elements.append(element)
 
-    openings, unexplained = _place_openings(elements, segs, walls)
+    solid = read_solid(segs, aux, elements, texts, codes=scale in (0.0254, 0.3048), known=room_polys)
+    if solid is not None:
+        solid, elements = solid
+        walls = _solid_walls(solid)
+        openings = [_opening(g.kind, g.a, g.b, walls, g.sure) for g in solid.gaps]
+        placed = len(openings)
+        for element in elements:                 # drawn over a wall that runs on under it
+            segment = _element_axis(element, segs)
+            if segment and LineString(segment).distance(solid.walls) < 0.3 and not any(
+                    _duplicates(openings[:placed], k, *segment) for k in ("door", "window")) \
+                    and not _duplicates(openings, element["kind"], *segment):
+                openings.append(_opening(element["kind"], *segment, walls, 0.8))
+        unexplained = sum(1 for g in solid.gaps if g.sure == 0.5)
+        warnings.append(f"Double-line walls: {len(walls)} walls with measured thickness.")
+    else:
+        paired = _pair_wall_faces(segs)
+        if paired is not None:
+            centrelines, leftovers = paired
+            walls = [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1]),
+                          thickness_m=round(t, 3)) for a, b, t in centrelines]
+            walls += [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])) for a, b in leftovers]
+            warnings.append(
+                f"Double-line walls: {len(centrelines)} wall centre lines with measured "
+                "thickness built from paired face lines."
+            )
+        else:
+            walls = [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])) for a, b in segs]
+
+        openings, unexplained = _place_openings(elements, segs, walls)
     if unexplained:
         warnings.append(
             f"{unexplained} wall gap(s) with no door/window entity were treated as "
@@ -291,7 +367,7 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
     inferred = False
     if not room_polys and segs:
         closers = [((o.start.x, o.start.y), (o.end.x, o.end.y)) for o in openings]
-        room_polys = _rooms_from_walls(segs, closers)
+        room_polys = solid.rooms if solid is not None else _rooms_from_walls(segs, closers)
         inferred = True
         warnings.append(
             "No rooms layer; rooms inferred from wall loops "
@@ -300,15 +376,20 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
 
     rooms = []
     for i, poly in enumerate(room_polys):
-        label = next((t for t, x, y in texts if poly.contains(SPoint(x, y))), None)
+        label = room_name([t for t in texts if poly.contains(SPoint(*t.at))])
         rooms.append(Room(
             id=f"room_{i}", label=label, label_source="drawing" if label else None,
             area_m2=round(poly.area, 3), inferred=inferred,
             polygon=[Point(x=x, y=y) for x, y in poly.exterior.coords[:-1]],
         ))
 
-    xs = [p[0] for s in segs for p in s] + [pt.x for r in rooms for pt in r.polygon]
-    ys = [p[1] for s in segs for p in s] + [pt.y for r in rooms for pt in r.polygon]
+    if solid is not None:
+        x0, y0, x1, y1 = solid.walls.bounds
+        edge = [((x0, y0), (x1, y1))]
+    else:
+        edge = segs
+    xs = [p[0] for s in edge for p in s] + [pt.x for r in rooms for pt in r.polygon]
+    ys = [p[1] for s in edge for p in s] + [pt.y for r in rooms for pt in r.polygon]
     width, height = max(xs) - min(xs), max(ys) - min(ys)
     if max(width, height) < 2.0 or max(width, height) > 500.0:
         warnings.append(
@@ -322,6 +403,39 @@ def parse_dxf(path: str, wall_layers=None, room_layers=None,
         source_format="dxf", bounds=(min(xs), min(ys), max(xs), max(ys)),
         walls=walls, rooms=rooms, openings=openings, warnings=warnings,
     )
+
+
+def _middle(e, value: str, scale: float) -> Text:
+    """A text with roughly the middle of its first line (its insertion point is often its left end)."""
+    height = (e.dxf.height if e.dxftype() == "TEXT" else e.dxf.char_height) * scale
+    at, left = e.dxf.insert, True
+    if e.dxftype() == "TEXT":
+        if (e.dxf.get("halign", 0) or e.dxf.get("valign", 0)) and e.dxf.hasattr("align_point"):
+            at, left = e.dxf.align_point, e.dxf.get("halign", 0) == 0
+    else:
+        left = e.dxf.get("attachment_point", 1) in (1, 4, 7)
+    half = 0.4 * height * len(value.splitlines()[0]) if left else 0.0
+    turn = math.radians(e.dxf.get("rotation", 0.0))
+    put = e.dxf.insert
+    return Text(value, at.x * scale + half * math.cos(turn), at.y * scale + half * math.sin(turn), height,
+                (put.x * scale, put.y * scale))
+
+
+def _solid_walls(solid) -> list[Wall]:
+    """Centre lines with thickness from the outline of the wall material."""
+    edges = []
+    for part in getattr(solid.walls, "geoms", [solid.walls]):
+        for ring in (part.exterior, *part.interiors):
+            pts = list(ring.coords)
+            edges += list(zip(pts[:-1], pts[1:]))
+    centrelines, _ = _pair_wall_faces(edges, solid.walls, solid.thickest) or ([], [])
+    strip = {k: LineString([a, b]).buffer(t / 2, cap_style=2) for k, (a, b, t) in enumerate(centrelines)}
+    long = unary_union([strip[k] for k, (a, b, t) in enumerate(centrelines) if math.dist(a, b) >= t]).buffer(0.005)
+    centrelines = [c for k, c in enumerate(centrelines)          # a wall's end read crosswise adds nothing
+                   if math.dist(c[0], c[1]) >= c[2] or strip[k].difference(long).area > 0.1 * strip[k].area]
+    walls = [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1]), thickness_m=round(t, 3))
+             for a, b, t in centrelines]
+    return walls + [Wall(start=Point(x=a[0], y=a[1]), end=Point(x=b[0], y=b[1])) for a, b in solid.lines]
 
 
 def _join_collinear(segs, tol: float = 1e-4):
@@ -360,7 +474,7 @@ MAX_WALL_THICKNESS_M = 0.45   # thicker "walls" are more likely a closet or shaf
 MIN_PAIRED_SHARE = 0.3        # below this share of paired lines, the plan is single-line
 
 
-def _pair_wall_faces(segs):
+def _pair_wall_faces(segs, material=None, most: float = MAX_WALL_THICKNESS_M):
     """Double-line walls -> centre lines with thickness.
 
     CAD plans usually draw both faces of a wall. Extruding each face line as a
@@ -372,14 +486,17 @@ def _pair_wall_faces(segs):
     """
     if len(segs) < 4:
         return None
-    lines = [LineString(s) for s in segs if math.dist(*s) > 1e-9]
-    faces = list(polygonize(unary_union(lines)))
     total = len(segs)
-    segs = _join_collinear(segs)
-    cavities = [f for f in faces if f.length > 0 and 2.0 * f.area / f.length <= MAX_WALL_THICKNESS_M]
-    if not cavities:
-        return None
-    cavity = unary_union(cavities).buffer(1e-6)
+    if material is not None:
+        segs, cavity = _join_collinear(segs), material.buffer(1e-6)
+    else:
+        lines = [LineString(s) for s in segs if math.dist(*s) > 1e-9]
+        faces = list(polygonize(unary_union(lines)))
+        segs = _join_collinear(segs)
+        cavities = [f for f in faces if f.length > 0 and 2.0 * f.area / f.length <= MAX_WALL_THICKNESS_M]
+        if not cavities:
+            return None
+        cavity = unary_union(cavities).buffer(1e-6)
 
     raw: list[tuple] = []
     used = [False] * len(segs)
@@ -396,7 +513,7 @@ def _pair_wall_faces(segs):
                 continue
             oc = (c[0] - a[0]) * nx + (c[1] - a[1]) * ny
             od = (d[0] - a[0]) * nx + (d[1] - a[1]) * ny
-            if abs(oc - od) > 0.01 or not (0.04 <= abs(oc) <= MAX_WALL_THICKNESS_M):
+            if abs(oc - od) > 0.01 or not (0.04 <= abs(oc) <= most):
                 continue
             pc = (c[0] - a[0]) * ux + (c[1] - a[1]) * uy
             pd = (d[0] - a[0]) * ux + (d[1] - a[1]) * uy
@@ -410,10 +527,19 @@ def _pair_wall_faces(segs):
             if not cavity.contains(probe):
                 continue
             lo, hi = min(0.0, lo_j), max(li, hi_j)
+            if material is not None:             # wall all the way between the two faces, not two walls
+                def solid_between(t0, t1):
+                    p, q = ((a[0] + ux * t, a[1] + uy * t) for t in (t0, t1))
+                    strip = Polygon([p, q, (q[0] + nx * oc, q[1] + ny * oc), (p[0] + nx * oc, p[1] + ny * oc)])
+                    return strip.intersection(cavity).area >= 0.9 * strip.area
+                if not solid_between(overlap_lo, overlap_hi):
+                    continue
+                if not solid_between(lo, hi):    # a jamb facing a long outer face: only as far as both go
+                    lo, hi = overlap_lo, overlap_hi
             raw.append(((a[0] + nx * off, a[1] + ny * off), (ux, uy), lo, hi, abs(oc)))
             used[i] = used[j] = True
 
-    if sum(used) < MIN_PAIRED_SHARE * len(segs) or total < 4:
+    if material is None and (sum(used) < MIN_PAIRED_SHARE * len(segs) or total < 4):
         return None
 
     # Merge collinear overlapping centre lines (one face paired with several).

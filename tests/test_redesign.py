@@ -216,3 +216,13 @@ def test_new_and_removed_walls_are_given_as_lines_to_draw():
     (x0, _, x1, _), = v.walls["built"]
     assert x0 == x1 < 7 and [w[0] for w in v.walls["down"]] == [7.0]
     assert v.as_dict()["walls"] == v.walls
+
+
+@pytest.mark.parametrize("label", ["Living Room", "Hallway", "Bathroom"])
+def test_a_garage_among_the_rooms_is_no_trouble(label):
+    fp = house()
+    next(r for r in fp.rooms if r.label == label).label = "Garage"
+    for v in propose(fp, read("a second bathroom", fp, sure=True).wishes):
+        f = Facts(v.floorplan)
+        new = next(rid for rid, kind in f.type.items() if kind == "Bathroom" and rid not in {r.id for r in fp.rooms})
+        assert f.doors[new]

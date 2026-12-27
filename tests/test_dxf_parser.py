@@ -53,7 +53,11 @@ def test_units_override_and_footprint_warning(tmp_path):
     path = tmp_path / "mm_plan.dxf"
     doc.saveas(path)
 
-    wrong = parse_dxf(str(path))
+    auto = parse_dxf(str(path))                  # 8 km across: cannot be metres
+    assert auto.bounds == (0.0, 0.0, 8.0, 6.0)
+    assert any("millimetres" in warning for warning in auto.warnings)
+
+    wrong = parse_dxf(str(path), units="m")      # what a person says is not second-guessed
     assert wrong.bounds[2] > 1000
     assert any("footprint" in warning for warning in wrong.warnings)
 

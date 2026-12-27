@@ -20,6 +20,8 @@ python main.py serve --port 8000 --open
 
 ### Reading plans
 - [x] **DXF**: walls (double lines paired, real thickness), rooms, doors told apart from windows, units
+- [x] **DXF from other offices**: walls of several layers, plans inside external references, wrong units in the file,
+  doors and windows known only by a tag or a size code, foundations and porches left out, notes not taken for room names
 - [x] **Images and PDF**: trained YOLO model, with OpenCV when there is no model or it finds no rooms
 - [x] **IFC**: every storey at once, with real heights and sills
 - [x] Stairs, bathrooms and WCs from their fixtures, built-in wardrobes
@@ -86,7 +88,7 @@ python main.py serve --port 8000 --open
 
 ## How it was checked
 
-- 590 server tests and 5 groups of chat command tests pass.
+- 610 server tests and 5 groups of chat command tests pass.
 - Every command in the menu was run in a real browser (Chromium, drawing in software), with the example house and with
   real files: two DXF floors, an IFC model with two storeys, a PDF, an image, product photos, a 3D file.
 - Phone size (390 × 800) and full screen were checked the same way.

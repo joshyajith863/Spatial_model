@@ -50,7 +50,7 @@ def test_dxf_double_line_walls_doors_and_windows(tmp_path, use_blocks):
     # Four rooms, split at every door and window, named from the text layer.
     assert {room.label for room in fp.rooms} == set(F.ROOMS)
     living = next(room for room in fp.rooms if room.label == "Living")
-    assert living.area_m2 == pytest.approx(39.8, abs=0.5)  # inner faces, not 42
+    assert living.area_m2 == pytest.approx(5.815 * 6.75, abs=0.05)  # between the inner faces
 
     # Face lines are paired into centre lines with the real thickness.
     thicknesses = sorted({w.thickness_m for w in fp.walls})

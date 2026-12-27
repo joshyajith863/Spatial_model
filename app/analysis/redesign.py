@@ -50,7 +50,7 @@ USUAL = {"Bathroom": 4.4, "WC": 1.8, "Bedroom": 10.5, "Office": 8.0, "Storage": 
 SPARE = {"Office", "Storage", "Library", "Gym", "Playroom", "Workshop", "Dining Room", "Closet", "Dressing Room", "Utility Room"}
 PRIVATE = {"sleep", "wet", "store", "work"}       # not rooms to walk through
 BESIDE_BED = {"Bathroom", "WC", "Closet", "Dressing Room", "Storage"}   # may open off a bedroom only
-DOOR_RANK = {"circ": 0, "living": 1, None: 2, "kitchen": 3, "work": 5, "sleep": 5, "store": 6, "wet": 7}
+DOOR_RANK = {"circ": 0, "living": 1, None: 2, "kitchen": 3, "work": 5, "sleep": 5, "store": 6, "wet": 7, "out": 8}
 
 
 @dataclass

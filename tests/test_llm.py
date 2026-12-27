@@ -15,7 +15,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient
 
 from app.api.blueprints import BLUEPRINTS
-from app.edits import EditError, apply_ops, canonical_label, resolve_room
+from app.edits import EditError, apply_ops, canonical_label, resolve_room, label_type
 from app.llm import client as llm
 from app.main import app
 from app.models import Fixture, NormalizedFloorplan, Opening, Point, Room, Stair, Wall
@@ -427,3 +427,11 @@ def test_a_stair_filling_a_small_room_is_suspected_to_be_sauna_benches(no_llm):
     from app.llm.corrections import rule_ops
     ops, notes = rule_ops("stair 0 is the sauna benches", fp)
     assert [op.op for op in ops] == ["delete_stair"] and not notes
+
+
+@pytest.mark.parametrize("label, kind", [
+    ("Great Room, Dining Room and Kitchen", "Living Room"), ("Bed / Living With Kitchenette", "Living Room"),
+    ("Kitchen & Dining", "Kitchen"), ("Master Bedroom", "Bedroom"), ("Living Room and Kitchen", "Living Room"),
+    ("Bathroom 2", "Bathroom"), ("Den", "Den"), (None, None)])
+def test_the_kind_of_a_room_with_several_names(label, kind):
+    assert label_type(label) == kind
