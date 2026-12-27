@@ -127,3 +127,22 @@ def test_a_door_is_as_wide_as_its_symbol():
     around = box(50, 95, 110, 105) | box(160, 95, 300, 105)
     a, b = at_least_symbol(((130.0, 100.0), (150.0, 100.0)), box(110, 105, 160, 155), around)
     assert (a[0], b[0]) == (pytest.approx(110, abs=1), pytest.approx(160, abs=1))
+
+
+def test_solid_wall_behind_the_symbol_beats_a_half_open_line():
+    """A hand-drawn plan: the bathroom door stood out into the hall, on a line that only
+    touched a wall at one end, though its symbol stands against the bathroom wall."""
+    wall = np.zeros((400, 400), np.uint8)
+    wall[20:380, 95:105] = 255                              # the bathroom wall, solid
+    wall[155:165, 20:105] = 255                             # the wall that ends at it
+    wall[155:165, 230:380] = 255                            # another wall further on, in line
+    (a, b), = assign_doorways([box(106, 114, 146, 154)], wall, PPM)
+    assert a[0] == pytest.approx(100, abs=2) and b[0] == pytest.approx(100, abs=2)
+
+
+def test_a_door_is_not_placed_diagonally_beside_a_straight_wall():
+    wall = corner_plan()
+    wall[95:105, 110:160] = 255                             # its doorway came out solid
+    slanted = ((112.0, 103.0), (150.0, 140.0))
+    (a, b), = place_leftovers([box(112, 106, 152, 146)], [slanted], [], wall[:, :] * (np.arange(400) > 108), PPM)
+    assert a[1] == pytest.approx(100, abs=2) and b[1] == pytest.approx(100, abs=2)

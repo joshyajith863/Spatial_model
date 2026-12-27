@@ -92,3 +92,21 @@ def test_a_doorway_is_not_filled_by_faint_wall():
                 looks=((1.0, False),))
     wall = masks(seen, "wall")[0]
     assert wall[100, 100] and wall[100, 300] and not wall[100, 200]
+
+
+class ShortSighted(Eyes):
+    """Misses the top part of the drawing when it sees the whole sheet (a faint pencil porch)."""
+
+    def predict(self, bgr, imgsz, conf, **kw):
+        result, = super().predict(bgr, imgsz, conf, **kw)
+        if bgr.shape[0] == 1600 and result.masks is not None:
+            for m, c in zip(result.masks.data.numpy(), result.boxes.cls.numpy()):
+                if c == 1:
+                    m[:1200] = 0
+        return [result]
+
+
+def test_the_cut_out_grows_when_the_drawing_runs_over_its_edge():
+    seen = look(ShortSighted(), sheet(), lambda r: dict(NAMES), conf=0.25, imgsz=640)
+    wall = masks(seen, "wall")[0]
+    assert wall[1000, 1000] and wall[1100, 900]          # the top wall, 200 px above what was first seen

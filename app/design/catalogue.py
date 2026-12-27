@@ -12,9 +12,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import re
 import struct
 import threading
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -23,6 +25,8 @@ from app.design.products import Product, ProductError
 
 FILE = Path(__file__).with_name("catalogue.json")
 TEXTURE_PX = 1024
+TRIES, RETRY_WAIT_S = 3, 1.0
+log = logging.getLogger(__name__)
 _busy: dict[str, threading.Lock] = {}
 _guard = threading.Lock()
 
@@ -111,15 +115,35 @@ def shrink(glb: bytes, side: int = TEXTURE_PX) -> bytes:
 
 
 def download(url: str) -> bytes:
+    """The file at `url`. A dropped connection is tried again; the message says what went wrong."""
     import httpx
 
-    try:
-        reply = httpx.get(url, timeout=120, follow_redirects=True)
-        reply.raise_for_status()
-        return reply.content
-    except httpx.HTTPError as exc:
-        raise ProductError("Could not download that piece. Check the internet connection of the "
-                           "computer the server runs on.") from exc
+    host = httpx.URL(url).host
+    for left in reversed(range(TRIES)):
+        try:
+            reply = httpx.get(url, timeout=120, follow_redirects=True)
+            reply.raise_for_status()
+            return reply.content
+        except httpx.HTTPStatusError as exc:
+            code, error = exc.response.status_code, exc
+            why = f"{host} answered with error {code}."
+            again = code >= 500
+        except httpx.HTTPError as exc:
+            error, again = exc, True
+            if "CERTIFICATE" in str(exc).upper():
+                why = (f"The secure connection to {host} was refused (certificate). An antivirus or a "
+                       "school or office network that checks web traffic often causes this.")
+                again = False
+            elif isinstance(exc, httpx.TimeoutException):
+                why = f"The connection to {host} is too slow."
+            else:
+                why = (f"The computer the server runs on could not reach {host}, or the connection dropped. "
+                       "Check its internet connection and firewall.")
+        log.warning("catalogue download failed: %s: %s: %s", url, type(error).__name__, error)
+        if not (again and left):
+            raise ProductError(f"Could not download that piece. {why}") from error
+        time.sleep(RETRY_WAIT_S)
+    raise AssertionError("unreachable")
 
 
 def add(item_id: str) -> Product:

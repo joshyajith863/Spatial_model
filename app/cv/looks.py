@@ -16,6 +16,7 @@ import numpy as np
 LOOKS = ((1.0, False), (1.5, False), (1.25, True))   # (times the model's own size, mirrored)
 FAINT = 0.1            # confidence asked of a single look; the looks together decide
 CROP_GAIN = 0.85       # cut the drawing out when it is smaller than this share of the sheet
+GROW, GROW_ROUNDS = 0.2, 3    # how much the cut-out grows when the drawing runs over its edge
 SAME = 0.35            # overlap that makes two finds the same door or window
 DOOR_WALL = 0.45       # inside a door symbol, wall must be this certain
 WALL_SHARE = 0.6       # a wall or floor pixel needs this share of `conf`, averaged over the looks
@@ -103,6 +104,16 @@ def _overlap(a: _Find, b: _Find) -> float:
     return both / max(1, int(a.mask.sum()) + int(b.mask.sum()) - both)
 
 
+def _grown(box, seen: list[np.ndarray], w: int, h: int):
+    """The cut-out, wider on every side that something runs over."""
+    x0, y0, x1, y1 = box
+    step = int(GROW * max(x1 - x0, y1 - y0))
+    edge = 3
+    left, top = (any(m[:, :edge].any() for m in seen), any(m[:edge].any() for m in seen))
+    right, bottom = (any(m[:, -edge:].any() for m in seen), any(m[-edge:].any() for m in seen))
+    return (max(0, x0 - step * left), max(0, y0 - step * top), min(w, x1 + step * right), min(h, y1 + step * bottom))
+
+
 def look(model, bgr: np.ndarray, lookup_of, conf: float, imgsz: int, looks=LOOKS) -> Seen:
     """`lookup_of(result)` gives class index -> floor / wall / door / window."""
     h, w = bgr.shape[:2]
@@ -153,10 +164,23 @@ def look(model, bgr: np.ndarray, lookup_of, conf: float, imgsz: int, looks=LOOKS
                 min(w, int(xs.max()) + 1 + pad), min(h, int(ys.max()) + 1 + pad))
         if max(near[2] - near[0], near[3] - near[1]) < CROP_GAIN * max(h, w):
             box = near
+    # The first look can miss a faint part. Walls running over the edge of the cut-out
+    # tell: make it larger on that side and look again.
+    again = None
+    for _ in range(GROW_ROUNDS):
+        if box == (0, 0, w, h):
+            break
+        again = once(box, imgsz, False)
+        grown = _grown(box, [m >= conf for m in again[1].values()], w, h)
+        if grown == box:
+            break
+        box, again = grown, None
     for times, mirrored in looks:
         size = int(round(imgsz * times / 32) * 32)
         whole = box == (0, 0, w, h)
-        done.append(first if whole and times == 1.0 and not mirrored else once(box, size, mirrored))
+        plain = times == 1.0 and not mirrored
+        ready = (first if whole else again) if plain else None
+        done.append(ready or once(box, size, mirrored))
 
     x0, y0, x1, y1 = box
     for n, (single, layer) in enumerate(done):

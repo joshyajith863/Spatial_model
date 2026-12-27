@@ -10,13 +10,19 @@ All coordinates are image pixels.
 
 from __future__ import annotations
 
+import math
+
 import cv2
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
+from shapely.ops import unary_union
 
 WORK_SIDE = 1600      # px; large scans are worked out at this size
 ROOM_COVER = 0.35     # an enclosed space with this share of model floor is a room
 SWING_SPLIT = 0.6     # two pieces parted only by a door symbol are one room
+GROUND_WALLED = 0.4   # less of its edge along walls: open ground...
+GROUND_SIZE = 0.5     # ...when it is at least this large beside the largest real room
+WALLED = 0.75         # a real room has walls along this much of its edge
 EDGE_PX = 1.5         # polygon simplification
 
 
@@ -86,6 +92,18 @@ def rooms_between(walls, closers, floor: np.ndarray, swings: np.ndarray, seeds: 
             if ring is not None:
                 out.append(((ring + (x + 0.5, y + 0.5)) / s).astype(np.float32))
     return out
+
+
+def open_ground(rings, walls, closers) -> list[int]:
+    """Which outlines are empty ground beside the house, not rooms: large, with walls along
+    only a small part of their edge. (A small one may be a carport or a terrace.)"""
+    solid = unary_union([LineString([a, b]).buffer(t / 2 + max(2.0, 0.5 * t)) for a, b, t in [*walls, *closers]
+                         if math.dist(a, b) > 1e-6])
+    shapes = [Polygon(r).buffer(0) for r in rings]
+    walled = [s.exterior.intersection(solid).length / s.exterior.length if s.geom_type == "Polygon" and s.length else 1.0
+              for s in shapes]
+    house = max((s.area for s, share in zip(shapes, walled) if share >= WALLED), default=0.0)
+    return [i for i, (s, share) in enumerate(zip(shapes, walled)) if share < GROUND_WALLED and s.area >= GROUND_SIZE * house > 0]
 
 
 def _seen_floor(space: np.ndarray, floor: np.ndarray, swings: np.ndarray) -> np.ndarray:

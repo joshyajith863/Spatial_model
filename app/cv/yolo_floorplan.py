@@ -39,8 +39,9 @@ from shapely import STRtree
 from shapely.geometry import LineString
 
 from app.cv import raster
+from app.cv.door_arc import drawn_hinge, off_hinge
 from app.cv.looks import LOOKS, look
-from app.cv.rooms import rooms_between
+from app.cv.rooms import open_ground, rooms_between
 from app.models import NormalizedFloorplan, Opening, Point, Room, Wall
 from app.parsers.openings import find_wall_gaps, nearest_wall_index
 
@@ -376,6 +377,8 @@ def _wall_gap_segment(
 
 
 DOORWAY_MIN_M, DOORWAY_MAX_M = 0.4, 1.7
+HALF_OPEN = -0.5       # a doorway bounded on one side only: always after a whole one
+SOLID_BEHIND = 1.5     # score of solid wall right behind the symbol: between the two
 INLINE_WALL_M = 0.25   # a wall carrying on in line for this long bounds a doorway
 
 
@@ -475,7 +478,7 @@ def _doorway_candidates(mask: np.ndarray, wall: np.ndarray, ppm: float) -> list[
                         -pad if open_left else length + pad,
                         -1 if open_left else 1, ppm):
                     continue
-                in_line = 0.5
+                in_line = HALF_OPEN
             elif in_line == 0:
                 continue  # walls only cross here: a room's span, not a doorway
             score = in_line + covered / gap + 0.5 * covered / length
@@ -584,20 +587,26 @@ def _on_wall_line(segment, wall: np.ndarray, ppm: float) -> bool:
 
 
 def assign_doorways(masks: list[np.ndarray], wall_mask: np.ndarray, ppm: float,
-                    reserved: list | None = None) -> list:
+                    reserved: list | None = None, hinges: list | None = None) -> list:
     """A doorway for each door mask (or None), no two doors in one gap.
 
     Every door's candidate gaps go into one pool, best score first; a door
     takes its best gap that no other door took (nor any in ``reserved``,
     doorways already settled). Where a leaf lies along another wall's
     doorway (two doors at a corner), the door whose symbol covers that gap
-    better keeps it and the other moves to its own gap.
+    better keeps it and the other moves to its own gap. Sides that do not
+    touch the drawn hinge (``hinges``, None where unknown) are no doorway.
     """
+    hinges = hinges or [None] * len(masks)
     wall = wall_mask > 0
     pool = []
     for index, mask in enumerate(masks):
-        for score, a, b in _doorway_candidates(mask, wall, ppm):
-            pool.append((score, index, (a, b)))
+        gaps = [c for c in _doorway_candidates(mask, wall, ppm) if not off_hinge(c[1:], mask, hinges[index])]
+        pool += [(score, index, (a, b)) for score, a, b in gaps]
+        if gaps and gaps[0][0] < SOLID_BEHIND:
+            solid = _against_wall(mask, wall, ppm, hinges[index])
+            if solid is not None:
+                pool.append((SOLID_BEHIND, index, solid))
     pool.sort(key=lambda c: -c[0])
     chosen: list = [None] * len(masks)
     taken: list = list(reserved or [])
@@ -626,16 +635,28 @@ def _is_pair(mask, segment, other_mask) -> bool:
     return bool(apart and _side(mask, segment) * _side(other_mask, segment) > 0)
 
 
-def place_leftovers(masks, segments, others, wall_mask: np.ndarray, ppm: float, other_masks=None) -> list:
-    """Doors with no doorway of their own that stand in another door's (`others`): the
-    model painted the wall straight across theirs, so they go on the wall their symbol
-    stands against. All other doors, double ones too, stay where they are."""
+def _askew(segment, mask: np.ndarray) -> bool:
+    """Does the door lie diagonally across its own symbol? Its doorway is one of the symbol's sides."""
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return False
+    _, _, turn = cv2.minAreaRect(max(contours, key=cv2.contourArea))
+    (ax, ay), (bx, by) = segment
+    off = (math.degrees(math.atan2(by - ay, bx - ax)) - turn) % 90
+    return 12 < off < 78
+
+
+def place_leftovers(masks, segments, others, wall_mask: np.ndarray, ppm: float, other_masks=None,
+                    hinges=None) -> list:
+    """Doors with no doorway of their own that stand in another door's (`others`), or
+    diagonally, or on a side away from their hinge: the model painted the wall straight
+    across theirs, so they go on the wall their symbol stands against. All other doors, double ones too, stay where they are."""
     taken = [(o, m) for o, m in zip(others, other_masks or [None] * len(others)) if o is not None]
     out = []
-    for mask, segment in zip(masks, segments):
-        if segment is not None and any(_doors_collide(segment, o, ppm) and not (m is not None and _is_pair(mask, segment, m))
-                                       for o, m in taken):
-            moved = _against_wall(mask, wall_mask > 0, ppm)
+    for mask, segment, hinge in zip(masks, segments, hinges or [None] * len(masks)):
+        if segment is not None and (_askew(segment, mask) or off_hinge(segment, mask, hinge) or any(
+                _doors_collide(segment, o, ppm) and not (m is not None and _is_pair(mask, segment, m)) for o, m in taken)):
+            moved = _against_wall(mask, wall_mask > 0, ppm, hinge)
             if moved is not None and not any(_doors_collide(moved, o, ppm) for o, _ in taken):
                 segment = moved
         out.append(segment)
@@ -644,7 +665,7 @@ def place_leftovers(masks, segments, others, wall_mask: np.ndarray, ppm: float, 
     return out
 
 
-def _against_wall(mask: np.ndarray, wall: np.ndarray, ppm: float):
+def _against_wall(mask: np.ndarray, wall: np.ndarray, ppm: float, hinge=None):
     """The side of a door symbol that stands against solid wall, moved to the middle of
     that wall. The side closest to its wall wins; None when no side has one."""
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -657,7 +678,7 @@ def _against_wall(mask: np.ndarray, wall: np.ndarray, ppm: float):
     for i in range(4):
         p, q = box[i], box[(i + 1) % 4]
         length = float(np.hypot(*(q - p)))
-        if not (DOORWAY_MIN_M * ppm <= length <= DOORWAY_MAX_M * ppm):
+        if not (DOORWAY_MIN_M * ppm <= length <= DOORWAY_MAX_M * ppm) or off_hinge((p, q), mask, hinge):
             continue
         u = (q - p) / length
         n = np.array([-u[1], u[0]])
@@ -950,7 +971,8 @@ def parse_raster_yolo(
         ))
 
     # --- openings ---------------------------------------------------------
-    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments, wall_segs)
+    openings = _openings_from_result(result, to_plan, ppm, wall_mask, segments, wall_segs,
+                                     raster._faint_ink(rgb, (h, w)))
     missed = _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm, wall_mask)
     missed = [o for o in missed if o.kind != "door" or o.width_m <= MISSED_DOOR_MAX_M]
     # The leaf of an open door is a pair of lines too: not a window.
@@ -1001,7 +1023,9 @@ def parse_raster_yolo(
     shut = [(_px(o.start), _px(o.end), (walls[o.wall_index].thickness_m if o.wall_index is not None
                                         and o.wall_index < len(walls) else None or 0.1) * ppm) for o in openings]
     settled = []
-    for i, ring in enumerate(rooms_between(lines, shut, floor, masks["door"], free, min_area_px)):
+    rings = rooms_between(lines, shut, floor, masks["door"], free, min_area_px)
+    outdoors = open_ground(rings, lines, shut)
+    for i, ring in enumerate(ring for n, ring in enumerate(rings) if n not in outdoors):
         pts = [Point(x=px, y=py) for px, py in (to_plan(float(x), float(y)) for x, y in ring)]
         area_m2 = raster._polygon_area_m2(pts)
         if area_m2 > 0:
@@ -1430,7 +1454,7 @@ def _openings_model_missed(rgb, wall_segs, openings, to_plan, ppm,
 
 
 def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
-                          segments, wall_segs=()) -> list[Opening]:
+                          segments, wall_segs=(), ink=None) -> list[Opening]:
     """Door/window masks -> deduplicated Opening segments in plan coordinates."""
     if result.masks is None or result.boxes is None or len(result.boxes) == 0:
         return []
@@ -1486,6 +1510,7 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
     doors = [i for i, item in enumerate(placed) if item[0] == "door"]
     redo = set()
     cands: dict = {}
+    hinges = {i: drawn_hinge(ink, placed[i][2]) if ink is not None else None for i in doors}
 
     def fits(i) -> bool:
         """The door's segment is one of the gaps along its own symbol."""
@@ -1495,7 +1520,8 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
 
     for i in doors:
         seg = placed[i][3]
-        if seg is None or not _on_wall_line(seg, wall, ppm) or (too_wide(seg, placed[i][2]) and not fits(i)):
+        if seg is None or not _on_wall_line(seg, wall, ppm) or (too_wide(seg, placed[i][2]) and not fits(i)) \
+                or _askew(seg, placed[i][2]) or off_hinge(seg, placed[i][2], hinges[i]):
             redo.add(i)
     for n, i in enumerate(doors):
         for j in doors[n + 1:]:
@@ -1514,14 +1540,15 @@ def _openings_from_result(result, to_plan, ppm: float, wall_mask: np.ndarray,
     if redo:
         order = sorted(redo)
         reserved = [placed[i][3] for i in doors if i not in redo and placed[i][3] is not None]
-        moved = assign_doorways([placed[i][2] for i in order], wall_mask, ppm, reserved)
+        moved = assign_doorways([placed[i][2] for i in order], wall_mask, ppm, reserved,
+                                [hinges[i] for i in order])
         for i, segment in zip(order, moved):
             if segment is not None:
                 placed[i][3] = segment
         left = [i for i, segment in zip(order, moved) if segment is None]
         again = place_leftovers([placed[i][2] for i in left], [placed[i][3] for i in left],
                                 [placed[i][3] for i in doors if i not in left], wall_mask, ppm,
-                                [placed[i][2] for i in doors if i not in left])
+                                [placed[i][2] for i in doors if i not in left], [hinges[i] for i in left])
         for i, segment in zip(left, again):
             placed[i][3] = segment
 

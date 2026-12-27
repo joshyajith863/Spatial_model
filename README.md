@@ -139,6 +139,10 @@ In VR you can look and walk, but not move furniture yet.
 The ratings are Amazon's, as collected in 2023; they are not live. There are no prices. No shop site is
 scraped: photos, sizes and models come from an open data set (see *Credits*). `scripts/build_catalogue.py` rebuilds the list.
 
+A piece's 3D model (0.3 to 40 MB) is downloaded the first time it is used, by the computer the server runs on. A dropped
+connection is tried three times. If it still fails, the message (and the server window) says why: no connection, too
+slow, or an antivirus or school network that checks secure traffic. The plain built-in pieces need no internet.
+
 Links are fetched by the server, so `app/design/links.py` opens public web addresses only (checked at every
 redirect), never the local network.
 
@@ -384,12 +388,16 @@ the one next to your two clicks.
 
 1. **Several looks** (`app/cv/looks.py`). One pass squeezes the whole sheet into 640 px, and a small drawing or a thin
    wall is lost. So the drawing is found first, cut out of the sheet, and read again larger and mirrored. Walls and
-   floors are averaged over the looks; a door or window seen in several counts once.
+   floors are averaged over the looks; a door or window seen in several counts once. When walls run over the edge of the
+   cut-out, it is made larger and looked at again.
 2. **Walls** (`app/cv/raster.py`). The wall mask becomes straight pieces with a thickness. What the pieces do not cover
    (piers between windows, slanted walls, blocks) is added; loose specks such as handwriting are left out.
 3. **Doors and windows** go into the gaps of the wall line. A window lies along its wall, from wall end to wall end.
+   Where the drawing shows a door's swing arc clearly, the arc gives the hinge (`app/cv/door_arc.py`), and the doorway
+   must be on a side of the symbol that touches it.
 4. **Rooms** (`app/cv/rooms.py`) are the spaces between the finished walls with the doorways shut. The model's floor only
-   says which spaces are rooms, and where to divide one when a wall was missed.
+   says which spaces are rooms, and where to divide one when a wall was missed. Large ground beside the house, with walls
+   along less than 40 % of its edge, is not a room.
 
 Scans over 2000 px are read at 2000 px. `scripts/eval_plans.py` scores the finished plan against labelled images.
 
@@ -507,6 +515,7 @@ glass**.
 
 ## Known limits
 
+- **A folding or curtain opening** drawn as a zigzag can come out as a small window.
 - **Images unlike the training data** (hand sketches, heavy hatching) read worse. Try *use the OpenCV engine*, correct
   the rest in words, and calibrate the scale: without it, sizes are estimated from the wall thickness.
 - **Open-plan spaces** in an image come out as one room when no wall or door is drawn between, say, kitchen

@@ -99,3 +99,14 @@ def test_a_door_does_not_take_a_gap_far_wider_than_its_symbol():
     assert too_wide(((100, 90), (100, 160)), mask)
     assert not too_wide(((98, 100), (150, 100)), mask)
     assert not too_wide(None, mask)
+
+
+def test_open_ground_beside_the_house_is_not_a_room():
+    """The model painted the empty paper in the corner of an L-shaped house as floor."""
+    from app.cv.rooms import open_ground
+    walls = [((100, 100), (300, 100), 10.0), ((100, 100), (100, 500), 10.0), ((300, 100), (300, 300), 10.0),
+             ((300, 300), (500, 300), 10.0), ((500, 300), (500, 500), 10.0), ((100, 500), (500, 500), 10.0)]
+    house = np.array([[105, 105], [295, 105], [295, 305], [495, 305], [495, 495], [105, 495]], np.float32)
+    ground = box(306, 20, 560, 294)                                    # walls on two sides, in part
+    carport = box(20, 400, 94, 494)                                    # one wall only, but small
+    assert open_ground([house, ground, carport], walls, []) == [1]
