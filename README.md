@@ -141,7 +141,8 @@ scraped: photos, sizes and models come from an open data set (see *Credits*). `s
 
 A piece's 3D model (0.3 to 40 MB) is downloaded the first time it is used, by the computer the server runs on. A dropped
 connection is tried three times. If it still fails, the message (and the server window) says why: no connection, too
-slow, or an antivirus or school network that checks secure traffic. The plain built-in pieces need no internet.
+slow, or a certificate problem (those the computer itself trusts, such as an antivirus's, are accepted). A plain piece
+of the same kind is put in the room instead; it needs no internet.
 
 Links are fetched by the server, so `app/design/links.py` opens public web addresses only (checked at every
 redirect), never the local network.

@@ -74,6 +74,10 @@ def search(text: str = "", group: str | None = None, limit: int = 60) -> list[di
     return [card(p) for _, _, p in sorted(hits, key=lambda h: h[:2])[:limit]]
 
 
+def shape_of(item_id: str) -> str:
+    return next(p["shape"] for p in data()["products"] if p["id"] == item_id)
+
+
 def product_id(item_id: str) -> str:
     return hashlib.md5(f"abo:{item_id}".encode()).hexdigest()  # noqa: S324 - a name, not a secret
 
@@ -116,12 +120,15 @@ def shrink(glb: bytes, side: int = TEXTURE_PX) -> bytes:
 
 def download(url: str) -> bytes:
     """The file at `url`. A dropped connection is tried again; the message says what went wrong."""
+    import ssl
+
     import httpx
 
     host = httpx.URL(url).host
+    trust: ssl.SSLContext | bool = True              # the certificates that come with Python
     for left in reversed(range(TRIES)):
         try:
-            reply = httpx.get(url, timeout=120, follow_redirects=True)
+            reply = httpx.get(url, timeout=120, follow_redirects=True, verify=trust)
             reply.raise_for_status()
             return reply.content
         except httpx.HTTPStatusError as exc:
@@ -133,7 +140,8 @@ def download(url: str) -> bytes:
             if "CERTIFICATE" in str(exc).upper():
                 why = (f"The secure connection to {host} was refused (certificate). An antivirus or a "
                        "school or office network that checks web traffic often causes this.")
-                again = False
+                again = trust is True                # once more with those the computer itself trusts
+                trust = ssl.create_default_context()
             elif isinstance(exc, httpx.TimeoutException):
                 why = f"The connection to {host} is too slow."
             else:

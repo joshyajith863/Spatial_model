@@ -122,3 +122,25 @@ def test_confidence_wins_inside_one_room():
     labels, _ = label_rooms(ocr, two_rooms())
 
     assert labels == {"room_0": "WC"}
+
+
+@pytest.mark.parametrize("drawn, name", [
+    ("VAR", "Storage"), ("KESÄT.", "Terrace"), ("SYYST.", "Terrace"),
+    ("TUPAK.", "Living Room and Kitchen"), ("TK", "Entrance"),
+    ("KESBT.", "Terrace"),                 # as OCR read the hand-drawn Ä
+])
+def test_names_on_a_hand_drawn_finnish_plan(drawn, name):
+    from app.cv.ocr import expand_label, normalize_label_text
+    assert expand_label(normalize_label_text(drawn)) == name
+
+
+@pytest.mark.parametrize("text", ["TIL.", "KA", "POHJA"])
+def test_the_area_and_volume_note_is_not_a_room_name(text):
+    from app.cv.ocr import normalize_label_text
+    assert normalize_label_text(text) is None
+
+
+@pytest.mark.parametrize("text", ["Kitchen", "Lounge", "Sauna"])
+def test_other_names_are_left_alone(text):
+    from app.cv.ocr import expand_label
+    assert expand_label(text) == text

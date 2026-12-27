@@ -174,6 +174,7 @@ ROOM_TYPES = {
     "th": "Office", "työhuone": "Office", "kh": "Utility Room", "kodinhoitohuone": "Utility Room",
     "katt.h": "Technical Room", "kattilahuone": "Technical Room", "tekn": "Technical Room",
     "var": "Storage", "varasto": "Storage", "autovaja": "Garage", "at": "Garage", "autotalli": "Garage",
+    "kesät": "Terrace", "syyst": "Terrace", "tupak": "Living Room and Kitchen",
     "kuisti": "Porch", "terassi": "Terrace", "parveke": "Balcony", "ruok": "Dining Room",
     "nursery": "Bedroom", "kids room": "Bedroom", "children's room": "Bedroom",
 }

@@ -66,9 +66,9 @@ DF_TARGETS = (
       "hall room", "great room"), 1.5, "living room"),
     (("bed", "master", "guest", "nursery", "kids"), 1.0, "bedroom"),
 )
-NO_TARGET_WORDS = ("bath", "wc", "toilet", "shower", "utility", "store", "closet", "wardrobe",
+NO_TARGET_WORDS = ("bath", "wc", "toilet", "shower", "utility", "store", "storage", "closet", "wardrobe",
                    "laundry", "corridor", "hall", "foyer", "lobby", "passage", "stair", "sauna",
-                   "garage", "pantry", "porch", "terrace", "balcony", "shaft", "duct", "khh",
+                   "garage", "carport", "pantry", "porch", "terrace", "balcony", "shaft", "duct", "khh",
                    "vestibule", "entry", "entrance", "landing", "dress", "room")
 WET_WORDS = ("bath", "wc", "toilet", "shower", "kitchen", "utility", "laundry", "sauna")
 

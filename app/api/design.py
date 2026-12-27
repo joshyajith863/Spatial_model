@@ -237,12 +237,13 @@ def add_to_plan(blueprint_id: str, body: AddRequest):
     bp, fp = _plan(blueprint_id)
     if body.room and body.room not in {r.id for r in fp.rooms}:
         raise HTTPException(status_code=404, detail="Room not found")
+    missing = ""
     try:
         product = catalogue.add(body.catalogue) if body.catalogue else products.get(body.product or "")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Product not found") from exc
-    except ProductError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ProductError as exc:             # as in the chat: the plain starter piece
+        product, missing = products.BUILTIN[f"basic-{catalogue.shape_of(body.catalogue)}"], str(exc)
     ctx = Context(fp=fp, graph=None, here=body.room)
     if product.kind == "surface":
         if body.target is None:
@@ -253,4 +254,6 @@ def add_to_plan(blueprint_id: str, body: AddRequest):
         if room is None:
             raise HTTPException(status_code=409, detail="This plan has no rooms to put it in.")
         done = furnish.add_items(ctx, bp, product, room)
+    if missing:
+        done.reply = f"{missing} I used a plain {product.name.lower()} instead. {done.reply}"
     return AddResponse(reply=done.reply, actions=done.actions, product=product)

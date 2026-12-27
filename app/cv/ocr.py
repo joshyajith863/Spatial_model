@@ -167,15 +167,23 @@ LABEL_ABBREVIATIONS = {
     "PARVEKE": "Balcony",
     "VARASTO": "Storage",
     "SORVAAMO": "Workshop",
-    "TK": "Kitchenette",
+    "TK": "Entrance",
+    "KK": "Kitchenette",
     "ET": "Entrance",
     "SPK": "Storage",
+    "VAR": "Storage",
+    "KESÄT": "Terrace",           # summer and autumn terrace: unheated, at the garden end
+    "SYYST": "Terrace",
+    "TUPAK": "Living Room and Kitchen",
+    "TUPAKEITTIÖ": "Living Room and Kitchen",
 }
 
-# Tokens that are drawing furniture, not rooms: paper sizes, north arrows, units.
+# Tokens that are drawing furniture, not rooms: paper sizes, north arrows, units, and
+# the Finnish title and area note (pohja = plan, ka / til / ha = floor area, volume).
 NON_LABELS = {
     "A0", "A1", "A2", "A3", "A4", "SCALE", "PLAN", "DRAWING", "SHEET",
     "N", "S", "E", "W", "M", "MM", "M2", "M²", "M3", "M³",
+    "POHJA", "LEIKKAUS", "JULKISIVU", "KA", "TIL", "HA",
 }
 
 MAX_LABEL_CHARS = 40
@@ -208,8 +216,14 @@ def normalize_label_text(raw: str) -> str | None:
 
 
 def expand_label(text: str) -> str:
-    """Expand exact Finnish abbreviations; leave everything else untouched."""
-    return LABEL_ABBREVIATIONS.get(text.upper(), text)
+    """Expand Finnish abbreviations; leave everything else untouched. In one of five
+    letters or more, one letter may be misread (KESBT for KESÄT)."""
+    key = text.upper()
+    if key in LABEL_ABBREVIATIONS:
+        return LABEL_ABBREVIATIONS[key]
+    near = {name for short, name in LABEL_ABBREVIATIONS.items()
+            if len(short) == len(key) >= 5 and sum(a != b for a, b in zip(short, key)) == 1}
+    return near.pop() if len(near) == 1 else text
 
 
 def label_rooms(

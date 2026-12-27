@@ -215,3 +215,9 @@ def test_parse_ifc_storeys():
     b = parse_ifc(IFC)
     assert len(b.storeys) >= 2
     assert all(s.floorplan.rooms and s.floorplan.walls for s in b.storeys)
+
+
+@pytest.mark.parametrize("label", ["Storage", "Storage 2", "Storeroom", "Technical Room", "Terrace", "Carport"])
+def test_storage_and_outdoor_rooms_need_no_daylight(label):
+    from app.analysis.environment import df_target
+    assert df_target(label)[0] is None
