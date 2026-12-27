@@ -20,6 +20,7 @@ Rules that keep it "organic" without letting it drift:
 from __future__ import annotations
 
 import difflib
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Annotated, Literal, Union
@@ -278,14 +279,33 @@ def _shape(room: Room):
     return poly if poly.is_valid else poly.buffer(0)
 
 
+PROBE_M = (0.2, 0.35, 0.5, 0.7, 0.9, 1.1, 1.3)  # door swings are cut out of rooms read from an image
+
+
 def opening_rooms(fp: NormalizedFloorplan, reach_m: float = 0.45) -> list[list[str]]:
-    """For each opening, the rooms it touches (a door joins two, a window one)."""
+    """For each opening, the rooms it touches (a door joins two, a window one): what is found
+    first on either side of it. Only when there is nothing, the nearest rooms within reach."""
     from shapely.geometry import LineString
+    from shapely.geometry import Point as At
 
     shapes = [(room.id, _shape(room)) for room in fp.rooms if len(room.polygon) >= 3]
     out = []
     for opening in fp.openings:
         line = LineString([(opening.start.x, opening.start.y), (opening.end.x, opening.end.y)])
+        (ax, ay), (bx, by) = line.coords
+        size = math.hypot(bx - ax, by - ay) or 1.0
+        close = [(rid, poly) for rid, poly in shapes if not poly.is_empty and poly.distance(line) <= PROBE_M[-1]]
+        sides: list[str] = []
+        for sign in (1, -1):
+            for d in PROBE_M:
+                at = At((ax + bx) / 2 - sign * (by - ay) / size * d, (ay + by) / 2 + sign * (bx - ax) / size * d)
+                hit = next((rid for rid, poly in close if poly.contains(at)), None)
+                if hit:
+                    sides += [hit] if hit not in sides else []
+                    break
+        if sides:
+            out.append(sides)
+            continue
         near = sorted(((poly.distance(line), rid) for rid, poly in shapes
                        if not poly.is_empty and poly.distance(line) <= reach_m))
         out.append([rid for _, rid in near[:2]])

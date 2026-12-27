@@ -125,7 +125,7 @@ def _timeout() -> float:
     return _env_number("OLLAMA_TIMEOUT", 300.0)
 
 
-def _ollama(system: str, prompt: str) -> str:
+def _ollama(system: str, prompt: str, tokens: int | None = None) -> str:
     payload = {
         "model": model(), "system": system, "prompt": prompt,
         "format": "json", "stream": False,
@@ -137,6 +137,8 @@ def _ollama(system: str, prompt: str) -> str:
         # hundreds of tokens first: minutes on a CPU, for a JSON answer.
         "think": os.getenv("OLLAMA_THINK", "0").strip().lower() in {"1", "true", "yes", "on"},
     }
+    if tokens:
+        payload["options"]["num_predict"] = tokens
     try:
         return _post_generate(payload)
     except urllib.error.HTTPError as exc:
@@ -156,13 +158,13 @@ def _post_generate(payload: dict) -> str:
         return json.loads(resp.read())["response"]
 
 
-def complete_json(system: str, prompt: str) -> dict | None:
-    """Ask the model for a JSON object. None when off, unreachable or unparseable."""
+def complete_json(system: str, prompt: str, tokens: int | None = None) -> dict | None:
+    """Ask the model for a JSON object, of at most `tokens`. None when off, unreachable or unparseable."""
     global _last_error
     if not enabled():
         return None
     try:
-        raw = (_override or _ollama)(system, prompt)
+        raw = _override(system, prompt) if _override else _ollama(system, prompt, tokens)
         data = _parse_json(raw)
         if not isinstance(data, dict):
             raise ValueError("the model did not return a JSON object")

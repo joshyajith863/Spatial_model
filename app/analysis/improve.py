@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from shapely.geometry import LineString, Point as SPoint, Polygon
 from shapely.ops import linemerge, unary_union
 
-from app.edits import TYPICAL_AREA_M2, EditError, apply_ops, label_type
+from app.edits import PROBE_M, TYPICAL_AREA_M2, EditError, apply_ops, label_type
 from app.models import NormalizedFloorplan
 
 GROUP = {
@@ -50,7 +50,6 @@ WINDOW_M = 1.2
 WINDOW_MIN_WALL_M = 1.5
 MIN_BEDROOM_M2 = 7.0    # common minimum for a bedroom
 MAX_SUGGESTIONS = 12
-PROBE_M = (0.2, 0.35, 0.5, 0.7, 0.9, 1.1, 1.3)  # door swings are cut out of raster rooms
 FIXED = {"Technical Room", "Sauna"}  # tied to a boiler, a stove, a flue
 SWAP_RATIO = 1.6        # rooms this close in size can trade places
 SWAP_GAIN = 1.5         # how much better the plan must score

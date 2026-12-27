@@ -1,7 +1,8 @@
 """NormalizedFloorplan -> SpatialKnowledgeGraph bridge."""
 
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import Polygon
 
+from app.edits import opening_rooms
 from app.models import NormalizedFloorplan
 from app.skg.engine import SpatialKnowledgeGraph
 
@@ -10,8 +11,8 @@ def build_skg(floorplan: NormalizedFloorplan, touch_tolerance: float = 0.3,
               door_tolerance: float = 0.6) -> SpatialKnowledgeGraph:
     """Rooms become nodes; detected doors become edges.
 
-    With the YOLO parser each door is a real segment across a wall gap, so the
-    two rooms it touches are connected — no proximity guessing. Rooms that no
+    Each door is a real segment across a wall gap, so it connects the rooms on
+    its two sides, not another one that happens to be near. Rooms that no
     detected door reaches fall back to the old rule (polygons within
     `touch_tolerance`), so a missed door degrades the graph instead of splitting
     the plan into islands.
@@ -26,20 +27,14 @@ def build_skg(floorplan: NormalizedFloorplan, touch_tolerance: float = 0.3,
             skg.mark_exit(room_id)
 
     linked: set[str] = set()
-    for opening in floorplan.openings:
+    for opening, touching in zip(floorplan.openings, opening_rooms(floorplan, door_tolerance)):
         if opening.kind != "door":
             continue
-        line = LineString([(opening.start.x, opening.start.y),
-                           (opening.end.x, opening.end.y)])
-        touching = [
-            room_id for room_id, geometry in skg.room_geometry.items()
-            if geometry.distance(line) <= door_tolerance
-        ]
-        for i, a in enumerate(touching):
-            for b in touching[i + 1:]:
-                if not skg.graph.has_edge(a, b):
-                    skg.add_door(a, b, width_m=opening.width_m)
-                linked.update((a, b))
+        if len(touching) == 2:
+            a, b = touching
+            if not skg.graph.has_edge(a, b):
+                skg.add_door(a, b, width_m=opening.width_m)
+            linked.update((a, b))
 
     # Fallback: proximity for rooms no door connected (also the whole graph
     # when the parser produced no doors at all, e.g. DXF).

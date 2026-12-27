@@ -65,6 +65,7 @@ do ordinary sentences.
 |---|---|
 | Plan | *open a plan*, *open the example house*, *room 3 is the kitchen*, *calibrate the scale*, *review the plan*, *undo* |
 | Explore | *take me to the kitchen*, *how do I get to the bedroom*, *where is the nearest exit*, *how big is the hall*, *enter VR* |
+| Ask | *is this house good for a family of five*, *which bedroom is better for my parents*, *where should the desk go*, *why?* (needs Ollama) |
 | Look | *hide the roof*, *make the roof flat*, *open the doors*, *show the trees*, *textured walls*, *top view*, *full screen* |
 | Furnish | *show me sofas*, *put a bed in the bedroom*, *move it left 50 cm*, *turn it*, *push it against the wall*, *save the design* |
 | Improve | *a bigger kitchen and a second bathroom*, */redesign ...*, *use version 2*, */suggest*, *accept*, *decline*, *check the light and air*, *which rooms are dark* |
@@ -257,9 +258,10 @@ light, cost.
 | *this room is the sauna* / *rooms 1 and 2 are one bathroom* | a correction (say *undo* to revert) |
 
 How it fits together:
-- **Understanding:** rules read the usual phrasings instantly; the local model (Ollama, when on)
-  only picks one of these intents and copies the room names for anything else. Every number,
+- **Understanding:** rules read the usual phrasings instantly; for other commands the local model
+  (Ollama, when on) picks one of these intents and copies the room names. Every number,
   route and area comes from the plan and the room graph, never from the model.
+- **Open questions** go to the model with the plan as facts (see *Questions about the plan* below).
 - **Where you are:** the GLB carries an empty node at each room (`anchor_<room id>`) and at the
   plan origin (`plan_origin`), so the viewer sends its position in plan metres and the server
   finds the room you are in; "here" and "this room" mean that room.
@@ -285,6 +287,13 @@ people can correct anything in plain words. Both go through one set of edit ops
   is the exit". The LLM maps the sentence onto the plan's real ids; without it, rules do.
   Typos and loose names are tolerated ("bedrom", "the toilet", "3"). The reply says what was
   understood, and *undo* reverts it.
+- **Questions about the plan** (`app/llm/answer.py`): "is this house good for a family of five?", "why?",
+  "could a wheelchair user live here?". Rules first work out what follows from the plan (how many people it
+  suits, which doors are too narrow, how the bedrooms compare, good and weak points); the model puts that into
+  words, and remembers the last three turns. A sentence with a measure or price that is not in those facts is
+  left out, and so is a command the app does not know. A question never changes the plan. With `qwen3.5:4b` on
+  four CPU cores an answer took 5 to 25 seconds. It is a small model: treat matters of opinion as a second
+  opinion, not as advice from an architect.
 - **Review** (*review the plan*, `POST /api/blueprints/{id}/review`): the LLM reads a measured description of
   the plan (areas, sizes, doors, windows, which rooms connect, fixtures, stairs, earlier
   corrections) and assumes room types, with a confidence and a reason. It also flags doubtful

@@ -55,3 +55,18 @@ def test_detected_doors_create_edges():
     # untouched by proximity: it is nowhere near the door or another room
     assert not graph.graph.has_edge("a", "far")
 
+
+
+def test_a_door_joins_only_the_rooms_on_its_two_sides():
+    """Not every room within reach: the kitchen is beside the office door, behind a wall."""
+    from app.edits import opening_rooms
+    from app.parsers.example import house
+
+    fp = house()
+    label = {r.id: r.label for r in fp.rooms}
+    links = {frozenset(label[r] for r in e) for e in build_skg(fp).graph.edges()}
+    assert links == {frozenset(p) for p in [
+        ("Living Room", "Hallway"), ("Kitchen", "Hallway"), ("Living Room", "Kitchen"),
+        ("Hallway", "Bedroom"), ("Hallway", "Bathroom"), ("Hallway", "Office")]}
+    front = next(i for i, o in enumerate(fp.openings) if o.kind == "door" and o.start.x == o.end.x == 11.0)
+    assert [label[r] for r in opening_rooms(fp)[front]] == ["Hallway"]       # its other side is outside

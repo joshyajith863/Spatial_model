@@ -72,6 +72,7 @@ python main.py serve --port 8000 --open
 - [x] *Update the rates* reads the sources again
 
 ### The app
+- [x] Open questions about the plan answered by the local language model, from facts the rules work out
 - [x] Everything from one small see-through chat box at the bottom left, by typing or voice
 - [x] Commands menu on `/` or `\`
 - [x] The plan fills the window; 2D plan, 3D, Light, Cost and Details views; full screen
@@ -88,7 +89,8 @@ python main.py serve --port 8000 --open
 
 ## How it was checked
 
-- 610 server tests and 5 groups of chat command tests pass.
+- 670 server tests and 5 groups of chat command tests pass.
+- Open questions in the chat were tried with a live Ollama and Qwen3.5 4B on four CPU cores (5 to 25 seconds an answer).
 - Every command in the menu was run in a real browser (Chromium, drawing in software), with the example house and with
   real files: two DXF floors, an IFC model with two storeys, a PDF, an image, product photos, a 3D file.
 - Phone size (390 × 800) and full screen were checked the same way.
@@ -119,7 +121,6 @@ again, do it in one go and resume only from a full `last.pt`.
 - [ ] A VR headset, including its microphone
 - [ ] A dedicated graphics card (high quality ran in software only)
 - [ ] A real GPS receiver (positions were simulated)
-- [ ] The new chat with a live Ollama model (tested against a stand-in server; without it, rules are used)
 - [ ] Product links to live shops (many refuse programs)
 
 ## ⬜ Open

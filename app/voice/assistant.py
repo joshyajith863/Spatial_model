@@ -24,11 +24,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from app.edits import EditError, _shape, opening_rooms, resolve_room
+from app.edits import ROOM_TYPES, EditError, _shape, label_type, opening_rooms, resolve_room
+from app.llm import answer
 from app.llm import client as llm
 from app.models import NormalizedFloorplan
 
-INTENTS = ("go_to", "find_path", "compute_area", "total_area", "check_egress", "where_am_i",
+INTENTS = ("go_to", "find_path", "compute_area", "total_area", "compare", "chat", "question", "check_egress", "where_am_i",
            "where_is", "list_rooms", "count_rooms", "room_info", "describe_plan", "roof",
            "view", "scenery", "doors", "furnish", "cost", "redesign", "improve", "daylight", "ventilation", "dark_rooms", "correction", "undo", "help",
            "unknown")
@@ -96,6 +97,13 @@ _RULES: list[tuple[str, str]] = [
                    r"what is this room|where are we)$"),
     ("find_path", r"^(?:show me |find |what is |what's )?(?:the )?(?:path|route|way)\s+from\s+"
                   + _THE + r"(?P<a>.+?)\s+to\s+" + _THE + r"(?P<b>.+)$"),
+    ("chat", r"^(?:(?P<hello>hello|hi|hey|good (?:morning|afternoon|evening)|namaste)(?: there)?|"
+             r"(?P<thanks>thanks?|thank you|thx|cheers)(?: (?:you|a lot|so much|very much))*|(?:great|nice|cool|perfect|ok|okay|good)(?: (?P<ok>job|work|thanks))?)$"),
+    ("compare", r"^(?:(?:which|what)(?: is|'s)?|show me|where is)\s+" + _THE + r"(?:(?P<k1>\w+(?: room)?) is " + _THE + r")?"
+                r"(?:(?P<big>biggest|largest)|(?P<small>smallest|tiniest))(?:\s+(?P<k2>\w+(?: room)?))?"
+                r"(?: (?:in|of) (?:the |this )?(?:plan|house|home|apartment|building))?$"),
+    ("dark_rooms", r"^(?:which|what) rooms? (?:have|has|get|gets) (?:the )?(?:poor|bad|worst|too little|little|no|not enough) "
+                   r"(?:day|sun)?(?:light|ventilation|air|fresh air)$"),
     ("dark_rooms", r"^(?:which|what) rooms? (?:are|is) (?:too )?(?:dark|dim|gloomy|stuffy|"
                    r"badly ventilated|poorly ventilated)|^(?:any|are there(?: any)?) "
                    r"(?:dark|stuffy) rooms|^(?:what are )?(?:the )?(?:daylight|light|"
@@ -127,6 +135,8 @@ _RULES: list[tuple[str, str]] = [
                    r"apartment|flat|building))?$"),
     ("total_area", r"^how (?:big|large) is (?:the |this )?(?:house|home|apartment|flat|"
                    r"building|plan|place)$"),
+    ("total_area", r"^(?:what is |what's )?(?:the )?(?:area|size|floor area) of (?:the |this )?(?:whole )?"
+                   r"(?:house|home|apartment|flat|building|plan|place|floor)$"),
     ("compute_area", r"^(?:what is |what's )?(?:the )?(?:area|size|floor area)\s+of\s+"
                      + _THE + r"(?P<r>.+)$"),
     ("compute_area", r"^how (?:big|large|small) is\s+" + _THE + r"(?P<r>.+)$"),
@@ -193,6 +203,7 @@ LLM_PROMPT = (
     "put a <thing> in the <room>; use the <material> on the <room> floor; move the <thing> "
     "left 50 cm; turn the <thing> 90; remove the <thing>; show me <things>. "
     "cost = what it costs to build the house. "
+    "question = they ask for advice or an opinion, or tell something about themselves that needs an answer in words. "
     "redesign = they want the house itself changed: rooms bigger, smaller, new, gone or joined, or a need that asks for it. Never compute anything."
 )
 
@@ -356,6 +367,7 @@ class Context:
     furnish: Callable[[str], object] | None = None  # furniture and materials; None if not about them
     undo_furnish: Callable[[], bool] | None = None  # True when furnishing was the last change
     placed: list = field(default_factory=list)      # furniture on this floor
+    talk: list = field(default_factory=list)        # what was said before: (sentence, reply)
 
 
 def _resolve(ctx: Context, ref: str | None) -> str:
@@ -389,16 +401,40 @@ def _names_a_part(text: str) -> bool:
     return about_rooms(text) or bool(re.search(r"\d|\b(?:this|here|room|door|window|opening|stair|step|wardrobe|cabinet|exit|wall|plan|scale)", text.lower()))
 
 
+_ROOM_WORDS = re.compile(r"\b(?:room|" + "|".join(re.escape(w) for w in sorted(ROOM_TYPES, key=len, reverse=True) if len(w) > 2) + r")", re.I)
+
+
+def _in_words(text: str, ctx: Context) -> Reply:
+    """An open question: the model answers it from the plan's facts."""
+    if not llm.enabled():
+        return Reply("That needs the language model, and it is off. Start Ollama (ollama pull qwen3.5:4b, once) and ask again. "
+                     "Without it I can still tell you sizes, routes, light, air and cost, and suggest improvements.", "question")
+    said = answer.ask(text, ctx)
+    if said is None:
+        why = llm.status().get("last_error")
+        return Reply(f"The language model did not answer{f' ({why})' if why else ''}. Please ask again.", "question")
+    if not said:
+        return Reply("I can't answer that from what the drawing tells me, and I don't want to guess a number.", "question", by="llm")
+    rooms = answer.named(said, ctx.fp)
+    return Reply(said, "question", [{"type": "highlight", "rooms": rooms}] if rooms else [], by="llm")
+
+
 def respond(text: str, ctx: Context) -> Reply:
     """Answer one command. Never raises for a sentence it cannot use; it says so."""
     intent, slots = read_intent(text)
     by = "rules"
+    asked = intent in ("unknown", "correction") and answer.is_question(text)
+    if asked:
+        intent = "unknown"        # a question never changes the plan
     if intent == "correction" and llm.enabled() and not _names_a_part(text):
         intent = "unknown"        # "my mother is moving in": nothing on the plan is named, so ask the model
     try:
         done = ctx.cost(text) if ctx.cost else None
         if done is not None:
             return Reply(done.reply, "cost", [], done.result)
+        if asked and llm.enabled() and not answer.is_wish(text):
+            done = ctx.furnish(_clean(text)) if ctx.furnish else None
+            return Reply(done.reply, "furnish", done.actions, done.result) if done else _in_words(text, ctx)
         done = ctx.redesign(text) if ctx.redesign and intent in ("unknown", "correction") else None
         if done is not None:
             return Reply(done.reply, "redesign", done.actions, done.result, changed=done.changed, by=done.by)
@@ -407,6 +443,8 @@ def respond(text: str, ctx: Context) -> Reply:
             done = ctx.furnish(_clean(text))
             if done is not None:
                 return Reply(done.reply, "furnish", done.actions, done.result)
+        if asked:
+            return _in_words(text, ctx)
         if intent == "unknown" and llm.enabled():
             names = [r.label or r.id for r in ctx.fp.rooms]
             intent, slots = _llm_intent(text, names)
@@ -426,8 +464,14 @@ def respond(text: str, ctx: Context) -> Reply:
                 if done is not None:
                     return Reply(done.reply, "furnish", done.actions, done.result, by=by)
                 intent = "unknown"
+            if intent in ("question", "unknown"):
+                return _in_words(text, ctx)
         reply = _answer(intent, slots, text, ctx)
     except EditError as exc:
+        # "where is the best place for a piano": read as a room's name, but it is not one.
+        if by == "rules" and intent not in ("correction", "undo", "go_to") and answer.is_question(text) and llm.enabled() \
+                and not any(_ROOM_WORDS.search(v) or re.fullmatch(_HERE, v) for v in slots.values()):
+            return _in_words(text, ctx)
         reply = Reply(reply=str(exc), intent=intent)
     except ValueError as exc:  # graph: no path, unknown room
         reply = Reply(reply=str(exc), intent=intent)
@@ -442,6 +486,21 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
 
     if intent == "help":
         return Reply(HELP, intent)
+
+    if intent == "chat":
+        return Reply("Hello! Ask me anything about this plan." if "hello" in slots else "You're welcome." if "thanks" in slots or slots.get("ok") == "thanks"
+                     else "Good. What next?", intent)
+
+    if intent == "compare":
+        kind = next((k for k in (slots.get("k1"), slots.get("k2")) if k and k not in ("room", "one", "space")), None)
+        rooms = [r for r in fp.rooms if not kind or label_type(r.label) == ROOM_TYPES.get(kind, kind.capitalize())]
+        if not rooms:
+            return Reply(f"There is no {kind} in this plan.", intent)
+        rooms.sort(key=lambda r: r.area_m2, reverse="big" in slots)
+        best, word = rooms[0], "largest" if "big" in slots else "smallest"
+        more = f" Next comes {_spoken(fp, rooms[1].id)} with {_m2(rooms[1].area_m2)}." if len(rooms) > 1 else ""
+        return Reply(f"The {word} {kind or 'room'} is {_spoken(fp, best.id)}, {_m2(best.area_m2)}.{more}", intent,
+                     [{"type": "highlight", "rooms": [best.id]}], {"room": best.id, "area_m2": best.area_m2})
 
     if intent in ("daylight", "ventilation", "dark_rooms"):
         return _environment_answer(intent, slots, ctx)
@@ -596,7 +655,7 @@ def _answer(intent: str, slots: dict, text: str, ctx: Context) -> Reply:
         if kind in ("rooms", "room"):
             return Reply(f"There are {len(fp.rooms)} rooms.", intent,
                          result={"count": len(fp.rooms)})
-        from app.edits import canonical_label, label_type
+        from app.edits import canonical_label
 
         target = canonical_label(singular).lower()
         hits = [r.id for r in fp.rooms if r.label and (

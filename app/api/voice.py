@@ -21,6 +21,7 @@ from app.api.cost import job_of
 from app.cost import words as cost_words
 from app.cost.estimate import CostError
 from app.edits import EditError
+from app.llm import answer
 from app.llm import client as llm
 from app.llm.corrections import interpret
 from app.skg import store
@@ -99,12 +100,14 @@ def _answer(blueprint_id: str, body: AskRequest) -> AskResponse:
     ctx = Context(fp=floorplan, graph=_graph(blueprint_id, bp), here=here,
                   here_point=here_point if here else None,
                   correct=correct if body.allow_edits else None, undo=undo,
-                  environment=bp.get("environment"))
+                  environment=bp.get("environment"), talk=bp.setdefault("talk", []))
     ctx.furnish = lambda text: furnish.read(text, ctx, bp, body.picked)
     ctx.cost = cost
     ctx.redesign = lambda text, sure=False: redesign.chat(blueprint_id, bp, floorplan, text, sure, body.allow_edits)
     ctx.undo_furnish = lambda: furnish.undo(bp)
     reply = respond(body.text, ctx)
+    ctx.talk.append((body.text, reply.reply))
+    del ctx.talk[:-answer.REMEMBER]
     if reply.result is not None and reply.intent in ("find_path", "check_egress",
                                                      "compute_area", "go_to", "room_info"):
         bp["last_query"] = {"text": body.text, "intent": reply.intent, "result": reply.result}
