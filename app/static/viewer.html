@@ -1707,6 +1707,7 @@
         const meshes = []; n.traverse((o) => { if (o.isMesh) meshes.push(o); }); return meshes;
       }),
       embed: EMBED, tellApp, look: (p, front) => { if (!presenting()) lookInto(p, 4.2, front); }, roof: btnRoof, resetView: () => document.getElementById('btnReset').click(),
+      takeCupboards: (level) => node('cabinets', level)?.removeFromParent(),
       planarUVs, restoreRoof: applyLook, highQuality, presenting, shown,
       sees: (from, to) => {
         const way = to.clone().sub(from), far = way.length();

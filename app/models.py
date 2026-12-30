@@ -94,6 +94,8 @@ class Cabinet(BaseModel):
     depth_m: float
     height_m: float = 2.1
     units: int = 1                # cells drawn in the row
+    id: str | None = None         # given when it is first shown as a movable piece (app/design/fitted.py)
+    turn_deg: float | None = None  # which way its front faces, as for furniture: 0 is down the page
     room_id: str | None = None
     confidence: float = 0.6
     verified: bool = False

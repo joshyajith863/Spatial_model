@@ -112,6 +112,9 @@ export default function App() {
     setPlan((p) => ({ ...p, floorplan: next }));
     setMarked({ rooms: [], idea: null });
   }
+  function followed() {    // a cupboard of the plan may have moved in the 3D view or in words
+    if (plan) api.getFloorplan(plan.id).then((floorplan) => setPlan((p) => (p?.id === plan.id ? { ...p, floorplan } : p))).catch(() => {});
+  }
   function changed(floorplan) {     // edited here: both views follow
     act3d([{ type: "reload" }]);
     return refresh(floorplan);
@@ -225,6 +228,7 @@ export default function App() {
     }
     const forViewer = actions.filter((a) => FOR_VIEWER.includes(a.type));
     if (forViewer.length) act3d(forViewer);
+    if (actions.some((a) => a.type === "furnish")) followed();
     if (actions.some((a) => IN_3D.includes(a.type))) setView("3d");
   }
 
@@ -513,6 +517,7 @@ export default function App() {
       }
       if (d.type === "spatial-copilot:level" && building && d.index !== level) openFloor(building, Number(d.index) || 0, false).catch(() => {});
       if (d.type === "spatial-copilot:picked") setPicked(d.item);
+      if (d.type === "spatial-copilot:design" && (!building || d.level === level)) followed();
       if (d.type === "spatial-copilot:say") say({ text: d.text, bad: true });
       if (d.type === "spatial-copilot:calibrated") run(async () => { await changed(); return "Scale corrected. Sizes are now real."; });
     }

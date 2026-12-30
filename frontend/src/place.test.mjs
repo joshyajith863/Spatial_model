@@ -1,7 +1,7 @@
 // Dragging a picture in the 3D view: it is always on a free bit of wall, in full.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hang } from "../../app/static/place.js";
+import { hang, stand } from "../../app/static/place.js";
 
 // A 4 x 4 room; the top wall is free only right of a wardrobe; a window on the left.
 const free = [[3, 4, 4, 4, 0, null], [4, 4, 4, 0, 0, null], [4, 0, 0, 0, 0, null],
@@ -43,3 +43,14 @@ test("a wall that can be seen comes before a nearer one that cannot", () => {
   let asked = 0; hang(rooms, { x: 0, y: 2, z_m: 1.2 }, picture, () => { asked++; return false; });
   assert.ok(asked <= 12, `${asked} looks`);         // each one is a ray through the whole house
 });
+
+const cupboard = { shape: "cabinet", width_m: 2, height_m: 2.1, depth_m: 0.6 };
+const put = (faces, x, y) => { const i = { x, y, z_m: 0, rotation_deg: 45 }; stand(faces, i, cupboard, 0.4); return i; };
+test("a cupboard near a wall stands flat against it, out of the corner", () => {
+  const i = put([[4, 0, 0, 0, 0, null]], 0.5, 0.6);
+  assert.ok(near(i.x, 1) && near(i.y, 0.31) && Math.abs(i.rotation_deg) === 180, JSON.stringify(i));
+});
+test("away from the walls it stays where it is put", () => assert.deepEqual(put([[4, 0, 0, 0, 0, null]], 2, 2), { x: 2, y: 2, z_m: 0, rotation_deg: 45 }));
+test("dragged into the wall itself it comes back out", () => assert.ok(near(put([[4, 0, 0, 0, 0, null]], 2, -0.1).y, 0.31)));
+test("a wall shorter than the cupboard does not shift it sideways", () => assert.ok(near(put([[1, 0, 0, 0, 0, null]], 0.8, 0.4).x, 0.8)));
+test("not on the wall above a door", () => assert.equal(put([[4, 0, 0, 0, 2.1, null]], 2, 0.4).y, 0.4));

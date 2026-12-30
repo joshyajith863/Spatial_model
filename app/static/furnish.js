@@ -6,11 +6,12 @@
 //   scene parts: THREE, scene, camera, canvas, host (element around the canvas)
 //   levels:      level(), levels(), blueprint(level), origin(level), floorTop(level), wallTop(level)
 //   the roof:    roofMeshes(), planarUVs(mesh, metres), restoreRoof()
+//   cupboards:   takeCupboards(level): out of the model, they are drawn here
 //   buttons:     roof (cycles pitched, flat, off), resetView()
 //   state:       highQuality(), presenting(), shown(object), sees(from, to): no wall between
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { hang } from '/static/place.js';
+import { hang, stand } from '/static/place.js';
 
 const API = '/api/design';
 const SHAPES = ['table', 'chair', 'sofa', 'bed', 'cabinet', 'rug', 'picture', 'lamp', 'plant', 'box'];
@@ -74,7 +75,9 @@ export function createFurnisher(ctx) {
   let generation = 0;           // a reload makes older answers stale
   let saving = Promise.resolve();
   const undo = [];
-  const product = (id) => library.find((p) => p.id === id);
+  const fitted = new Map();     // the plan's own cupboards: product id -> its size and look
+  const isFitted = (item) => fitted.has(item.product);
+  const product = (id) => library.find((p) => p.id === id) || fitted.get(id);
   const fileUrl = (p) => `${API}/products/${p.id}/file`;
 
   // --- making things ----------------------------------------------------------
@@ -323,6 +326,8 @@ export function createFurnisher(ctx) {
     saving = saving.then(async () => {
       try {
         const view = await call(`/blueprint/${ctx.blueprint(level)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+        for (const p of view.products) if (p.id.startsWith('fitted-')) fitted.set(p.id, p);
+        if (view.rooms.length) plan.rooms = view.rooms;      // a cupboard moved: other walls are free
         if (plan.turn === turn) { plan.notes = view.notes; mark(); render(); }
         if (ctx.embed) ctx.tellApp({ type: 'spatial-copilot:design', level, notes: view.notes });
       } catch (e) { say(`Not saved: ${e.message}`, true); }
@@ -387,17 +392,8 @@ export function createFurnisher(ctx) {
         return (eye.x - at.x) * s.nx - (eye.z - at.z) * s.ny > 0 && ctx.sees(eye, at);
       });
     }
-    let best = null;
-    for (const r of plan.rooms) for (const [x0, y0, x1, y1, z0] of r.free) {
-      if (z0 > 0) continue;
-      const len = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / len, uy = (y1 - y0) / len, nx = uy, ny = -ux;
-      const along = (item.x - x0) * ux + (item.y - y0) * uy, off = (item.x - x0) * nx + (item.y - y0) * ny;
-      const reach = p.depth_m / 2 + SNAP_REACH;
-      if (along < 0 || along > len || off < -0.05 || off > reach || (best && off >= best.off)) continue;
-      best = { off, x: x0 + ux * along + nx * (p.depth_m / 2 + 0.01), y: y0 + uy * along + ny * (p.depth_m / 2 + 0.01),
-               turn: THREE.MathUtils.radToDeg(Math.atan2(nx, -ny)) };
-    }
-    if (best) { item.x = best.x; item.y = best.y; item.rotation_deg = best.turn; }
+    // One of the plan's own cupboards is not in its own way.
+    stand(plan.rooms.flatMap((r) => (isFitted(item) && r.bare.length ? r.bare : r.free)), item, p, SNAP_REACH);
   }
 
   // --- dragging on the screen -----------------------------------------------------
@@ -511,7 +507,10 @@ export function createFurnisher(ctx) {
         const d = saved.floors[level];
         if (!d) continue;
         const keep = (list) => (list || []).filter((x) => product(x.product) || (lost++, false));
-        await change(level, (design) => { design.surfaces = keep(d.surfaces); design.items = keep(d.items); });
+        await change(level, (design) => { design.surfaces = keep(d.surfaces);
+          // The cupboards are this plan's: only their places come from the file.
+          const own = design.items.filter(isFitted).map((i) => (d.items || []).find((x) => x.id === i.id && x.product === i.product) || i);
+          design.items = [...own, ...keep((d.items || []).filter((x) => !String(x.product).startsWith('fitted-')))]; });
       }
       const done = lost ? `Loaded; ${lost} product(s) are no longer in the library.` : 'Design loaded.';
       say(done, lost > 0 && !ctx.embed);
@@ -627,12 +626,14 @@ export function createFurnisher(ctx) {
       const [products, ...views] = await Promise.all([call('/products'), ...levels.map((l) => call(`/blueprint/${ctx.blueprint(l)}`))]);
       if (mine !== generation) return;
       library = products;
+      for (const v of views) for (const p of v.products) if (p.id.startsWith('fitted-')) fitted.set(p.id, p);
       if (keep) { for (const plan of old) { for (const g of [...plan.items.values(), plan.surfaces]) if (g) dispose(g); plan.group.removeFromParent(); } plans.clear(); }
       levels.forEach((level, n) => {
         const { design, notes, rooms } = views[n], origin = ctx.origin(level), group = new THREE.Group();
         const y = origin.getWorldPosition(new THREE.Vector3()).y;
         group.name = 'furnishing';
         origin.add(group);   // moves and hides with its floor
+        ctx.takeCupboards(level);     // drawn here as pieces that can be moved
         plans.set(level, { design, notes, rooms, group, items: new Map(), surfaces: null, lift: ctx.floorTop(level) - y, floorOffset: 0 });
         redraw(level);
       });

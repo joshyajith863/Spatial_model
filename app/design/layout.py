@@ -167,6 +167,11 @@ def _cabinets(fp: NormalizedFloorplan) -> list[Polygon]:
     return [_poly(c.polygon) for c in fp.cabinets if len(c.polygon) >= 3]
 
 
+def without(fp: NormalizedFloorplan, *ids: str) -> NormalizedFloorplan:
+    """The plan without these wardrobes (without any, when none is named): one is not in its own way."""
+    return fp.model_copy(update={"cabinets": [c for c in fp.cabinets if ids and c.id not in ids]})
+
+
 def free_walls(fp: NormalizedFloorplan, shape: Polygon, opts: MeshOptions | None = None) -> list[list]:
     """The wall faces round a room where something can hang or stand, as `wall_faces`
     gives them: in one piece as far as they are straight, without what a built-in wardrobe or the frame of a door or window covers."""
@@ -227,7 +232,9 @@ def check(fp: NormalizedFloorplan, design: Design, products: dict[str, Product])
     walls = walls.difference(unary_union([_strip(d, 0.3) for d in doors])) if doors else walls
     placed = [(i, products[i.product], footprint(i, products[i.product]))
               for i in design.items if i.product in products]
-    built_in = unary_union(_cabinets(fp))
+    # The plan's own wardrobes are items too; as drawn, there is nothing to say about them.
+    here, as_drawn = {i.id for i in design.items}, {c.id for c in fp.cabinets if c.id and not c.verified}
+    built_in = unary_union([_poly(c.polygon) for c in fp.cabinets if len(c.polygon) >= 3 and c.id not in here])
     notes = {i.id: said for i, p, f in placed if p.shape == "picture" and (said := _hidden(fp, i, p, f, placed, built_in, opts))}
     placed = [(i, p, f) for i, p, f in placed if p.shape not in FLAT]
     for n, (item, product, shape) in enumerate(placed):
@@ -243,7 +250,7 @@ def check(fp: NormalizedFloorplan, design: Design, products: dict[str, Product])
             overlap = shape.intersection(os).area / max(min(shape.area, os.area), 1e-6)
             if overlap > (0.5 if tuck else 0.03):  # a chair's seat goes under a table
                 said.append(f"overlaps the {op.name}")
-        if said:
+        if said and item.id not in as_drawn:
             notes[item.id] = said
     return notes
 

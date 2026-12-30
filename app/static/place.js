@@ -22,3 +22,20 @@ export function hang(rooms, item, p, seen = null) {
   const best = (seen && spots.filter((s) => s.short === spots[0].short).slice(0, LOOKS).find(seen)) || spots[0];
   item.x = best.x; item.y = best.y; item.rotation_deg = best.turn;
 }
+
+// A sofa, bed or cupboard near a wall goes flat against it, and out of the
+// corner if the wall is long enough. Elsewhere it stays where it was put.
+export function stand(faces, item, p, reach) {
+  let best = null;
+  for (const [x0, y0, x1, y1, z0] of faces) {
+    if (z0 > 0) continue;
+    const len = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / len, uy = (y1 - y0) / len, nx = uy, ny = -ux;
+    let along = (item.x - x0) * ux + (item.y - y0) * uy;
+    const off = (item.x - x0) * nx + (item.y - y0) * ny, half = p.width_m / 2;
+    if (along < 0 || along > len || off < -0.2 || off > p.depth_m / 2 + reach || (best && Math.abs(off) >= best.off)) continue;
+    if (len >= p.width_m) along = Math.min(Math.max(along, half), len - half);
+    const back = p.depth_m / 2 + 0.01;
+    best = { off: Math.abs(off), x: x0 + ux * along + nx * back, y: y0 + uy * along + ny * back, turn: Math.atan2(uy, ux) * 180 / Math.PI };
+  }
+  if (best) { item.x = best.x; item.y = best.y; item.rotation_deg = best.turn; }
+}

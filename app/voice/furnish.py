@@ -18,7 +18,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 
-from app.design import catalogue, layout, products
+from app.design import catalogue, fitted, layout, products
 from app.design.layout import Design, Item, Surface
 from app.design.products import DEFAULT_SIZE, Product, ProductError
 from app.edits import EditError, resolve_room
@@ -41,18 +41,30 @@ class Done:
 # --- the stored design, with undo ----------------------------------------------------
 
 def current(bp: dict) -> Design:
-    return bp.get("design") or Design()
+    """What is placed on this floor: the wardrobes of the plan, then what was added."""
+    own, fp = bp.get("design") or Design(), bp.get("floorplan")
+    if fp is None or not fp.cabinets:
+        return own
+    return own.model_copy(update={"items": [*fitted.items(fp, {i.id for i in own.items}), *own.items]})
 
 
-def store(bp: dict, design: Design) -> None:
-    """Keep the old design for undo. The length of the plan's own history says
-    which of the two was changed last."""
-    if design == current(bp):
-        return
+def _remember(bp: dict, product: Product | None = None) -> None:
     log = bp.setdefault("design_history", [])
-    log.append((len(bp.get("history") or []), current(bp).model_copy(deep=True), None))
+    fp = bp.get("floorplan")
+    log.append((len(bp.get("history") or []), (bp.get("design") or Design()).model_copy(deep=True), product,
+                [c.model_copy(deep=True) for c in fp.cabinets] if fp else []))
     del log[:-UNDO_LIMIT]
-    bp["design"] = design
+
+
+def store(bp: dict, design: Design) -> bool:
+    """Keep the old design for undo. The length of the plan's own history says
+    which of the two was changed last. True: a wardrobe of the plan changed."""
+    if design == current(bp):
+        return False
+    _remember(bp)
+    bp["design"] = design.model_copy(update={"items": [i for i in design.items if not fitted.is_fitted(i)]})
+    fp = bp.get("floorplan")
+    return fp is not None and fitted.put_back(fp, [i for i in design.items if fitted.is_fitted(i)])
 
 
 def undo(bp: dict) -> bool:
@@ -60,7 +72,9 @@ def undo(bp: dict) -> bool:
     log = bp.get("design_history") or []
     if not log or log[-1][0] < len(bp.get("history") or []):
         return False
-    _, bp["design"], product = log.pop()
+    _, bp["design"], product, cabinets = log.pop()
+    if bp.get("floorplan") is not None:
+        bp["floorplan"].cabinets = cabinets
     if product is not None:
         products.save(product)
     return True
@@ -121,14 +135,14 @@ def find_product(text: str, kind: str = "furniture") -> Product | None:
 def _items(design: Design, text: str, picked: str | None, used: dict[str, Product]) -> list[Item]:
     text = re.sub(r"^(?:the|my|that|this)\s+(?=\w)", "", text.strip()) if not re.fullmatch(IT, text.strip()) else text
     if re.fullmatch(IT, text.strip()):
-        hit = [i for i in design.items if i.id == picked] or design.items[-1:]
+        hit = [i for i in design.items if i.id == picked] or [i for i in design.items if not fitted.is_fitted(i)][-1:]
         if not hit:
             raise EditError("There is no furniture yet. Say, for example: put a sofa in the living room.")
         return hit
     every = re.match(r"^(?:all|every)(?: of)?(?: the)?\s+(.*)$", text)
     text = every.group(1) if every else text
     if every and re.fullmatch(r"furniture|things?|items?|pieces?|", text):
-        return list(design.items)
+        return [i for i in design.items if not fitted.is_fitted(i)]
     want = _words(text)
     hits = [i for i in design.items if i.product in used and _fits(used[i.product], want)]
     if every:
@@ -279,8 +293,10 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
 
     if re.fullmatch(r"(?:remove|delete|clear|take away)(?: all| all the| the| everything| every)*"
                     r"(?: furniture| design| interior| everything)?", t) and re.search(r"furniture|design|interior|everything", t):
-        store(bp, Design())
-        return Done("Cleared the furniture and materials on this floor.", _redraw())
+        built_in = [i for i in design.items if fitted.is_fitted(i)]
+        store(bp, Design(items=built_in))
+        return Done("Cleared the furniture and materials on this floor."
+                    + (" The built-in wardrobes of the plan stay; say: remove all wardrobes." if built_in else ""), _redraw())
 
     if m := SURFACE.match(t) or COVER.match(t):
         product = find_product(m["what"], "surface")
@@ -332,7 +348,7 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
             room = next((rid for rid, s in layout.room_shapes(ctx.fp).items() if s.contains(layout.Point(item.x, item.y))), None)
             if room:
                 design.items.remove(item)
-                spot = layout.against_wall(ctx.fp, design, used, used[item.product], room, item)
+                spot = layout.against_wall(layout.without(ctx.fp, item.id), design, used, used[item.product], room, item)
                 design.items.append(spot)
                 store(bp, design)
                 return Done(f"Against the wall.{_warn(ctx, design, [spot.id])}", _redraw(spot.id), picked=spot.id)
@@ -382,6 +398,8 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
             side = {"wide": "width_m", "long": "width_m", "deep": "depth_m"}.get(m["side"], "height_m")
             if p.shape == "bed" and m["side"] == "long":
                 side = "depth_m"
+            if hits and fitted.is_fitted(hits[-1]):
+                return _resize_fitted(ctx, bp, design, hits[-1], p, {side: _metres(m["n"], m["u"])})
             return _resize(bp, p, {side: _metres(m["n"], m["u"])})
 
     if m := MOVE_ROOM.match(t):
@@ -392,7 +410,7 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
             room = _room(ctx, m["room"])
             item = hits[-1]
             design.items.remove(item)
-            spot = layout.suggest_place(ctx.fp, design, used, used[item.product], room)
+            spot = layout.suggest_place(layout.without(ctx.fp, item.id), design, used, used[item.product], room)
             spot.id = item.id
             design.items.append(spot)
             store(bp, design)
@@ -446,6 +464,18 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
     return None
 
 
+def _resize_fitted(ctx, bp: dict, design: Design, item: Item, product: Product, size: dict) -> Done:
+    new = product.model_copy(update=size)
+    if any(not 0.1 <= v <= 10 for v in size.values()):
+        return Done("That size cannot be right.")
+    item.product = products.fitted_id(new.width_m, new.depth_m, new.height_m)
+    turn, out = layout.math.radians(item.rotation_deg), (new.depth_m - product.depth_m) / 2      # its back stays where it is
+    item.x, item.y = round(item.x + layout.math.sin(turn) * out, 3), round(item.y - layout.math.cos(turn) * out, 3)
+    store(bp, design)
+    return Done(f"{new.name}: {new.width_m * 100:g} cm × {new.depth_m * 100:g} cm × {new.height_m * 100:g} cm."
+                f"{_warn(ctx, design, [item.id])}", _redraw(item.id), picked=item.id)
+
+
 def _resize(bp: dict, product: Product, size: dict) -> Done:
     if product.builtin:
         w, d, h = DEFAULT_SIZE[product.shape]
@@ -453,7 +483,7 @@ def _resize(bp: dict, product: Product, size: dict) -> Done:
                     "3D file of the real one to set its size.")
     if any(not 0.005 <= v <= 30 for v in size.values()):
         return Done("That size cannot be right.")
-    bp.setdefault("design_history", []).append((len(bp.get("history") or []), current(bp).model_copy(deep=True), product))
+    _remember(bp, product)
     p = products.save(product.model_copy(update={**size, "size_source": "person"}))
     said = " × ".join(f"{v * 100:g} cm" for v in ((p.width_m, p.height_m) if p.kind == "surface"
                                                   else (p.width_m, p.depth_m, p.height_m)))

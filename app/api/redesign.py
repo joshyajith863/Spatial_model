@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from app.analysis import redesign, wishes
 from app.analysis.wishes import WishError
+from app.design import fitted
 from app.api.blueprints import CorrectionResponse, _draft, _refresh_graph, _snapshot
 from app.cost.estimate import STOREY_M, CostError, estimate
 from app.cost.words import money
@@ -42,6 +43,7 @@ class Done:
 
 def _state(fp: NormalizedFloorplan) -> str:
     """The parts of a plan a version is worked out from."""
+    fitted.named(fp)        # or naming them later would look like a change
     return fp.model_dump_json(include={"walls", "rooms", "openings", "stairs", "fixtures", "cabinets", "exits"})
 
 

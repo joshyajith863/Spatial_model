@@ -99,7 +99,25 @@ def _dir(product_id: str) -> Path:
     return ROOT / product_id
 
 
+FITTED = "fitted-"      # a wardrobe of the plan, its size in mm: fitted-2900x600x2100
+
+
+def fitted_id(width_m: float, depth_m: float, height_m: float) -> str:
+    return FITTED + "x".join(str(round(v * 1000)) for v in (width_m, depth_m, height_m))
+
+
+def _fitted(product_id: str) -> Product:
+    size = re.fullmatch(FITTED + r"(\d{2,5})x(\d{2,5})x(\d{2,5})", product_id)
+    if not size or not all(10 <= int(v) <= 30_000 for v in size.groups()):
+        raise KeyError(product_id)
+    w, d, h = (int(v) / 1000 for v in size.groups())
+    return Product(id=product_id, name="Built-in wardrobe", kind="furniture", shape="cabinet",
+                   width_m=w, depth_m=d, height_m=h, color="#e3cfae", builtin=True)
+
+
 def get(product_id: str) -> Product:
+    if product_id.startswith(FITTED):
+        return _fitted(product_id)
     if product_id in BUILTIN:
         return BUILTIN[product_id]
     path = _dir(product_id) / "product.json"

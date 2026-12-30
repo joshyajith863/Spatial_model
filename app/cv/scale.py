@@ -124,6 +124,15 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         for fixture in floorplan.fixtures
     ]
 
+    cabinets = [
+        cabinet.model_copy(update={
+            "polygon": [point(p) for p in cabinet.polygon],
+            "width_m": round(cabinet.width_m * factor, 3),
+            "depth_m": round(cabinet.depth_m * factor, 3),
+        })
+        for cabinet in floorplan.cabinets
+    ]
+
     # Labels, assumptions and corrections are about what things are, not
     # their size, so they carry over unchanged.
     return floorplan.model_copy(update={
@@ -133,6 +142,7 @@ def rescale_floorplan(floorplan: NormalizedFloorplan, pixels_per_meter: float) -
         "openings": openings,
         "stairs": stairs,
         "fixtures": fixtures,
+        "cabinets": cabinets,
         "pixels_per_meter": float(pixels_per_meter),
         "exits": list(floorplan.exits),
         "warnings": warnings,

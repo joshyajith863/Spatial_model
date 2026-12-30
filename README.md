@@ -130,6 +130,9 @@ is placed in the room you are in, at its real size, away from doors. Its 3D mode
   changes in order.
 - **By hand** in 3D: drag to move, `R` turns 15°, `Delete` removes. Sofas, beds, cabinets and pictures snap to walls
   (hold `Alt` to stop that). An amber outline: it goes through a wall, overlaps something or blocks a doorway.
+  A picture always hangs on a free bit of wall you can see, never inside a wall or a wardrobe or over a window.
+- **The plan's own wardrobes** move the same way, by hand or in words (*move the wardrobe to the bedroom*, *turn it*, *the wardrobe is 1.5 m wide*).
+  They stay part of the plan, so the 2D plan and VR follow; *undo* puts them back, and *remove all furniture* leaves them.
 - **Your own products**: attach a photo or a `.glb` file, or paste a link. A link uses only what the page publishes
   for sharing, and many big shops refuse programs: then save the photo and attach that.
 - **Tiles, flooring, wallpaper, roofing**: attach a photo and say *use the red tiles on the kitchen floor*. The

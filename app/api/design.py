@@ -141,6 +141,7 @@ class RoomFaces(BaseModel):
     floor: list[list[float]]
     walls: list[list[float | None]]
     free: list[list[float | None]] = []   # where something can hang or stand: not behind a built-in wardrobe
+    bare: list[list[float | None]] = []   # the same if those wardrobes were gone, for moving them
 
 
 class DesignView(BaseModel):
@@ -159,7 +160,7 @@ def _plan(blueprint_id: str):
 
 def _view(bp, fp, geometry: bool) -> DesignView:
     used: dict[str, Product] = {}
-    design: Design = bp.get("design") or Design()
+    design = furnish.current(bp)
     for ref in [*design.surfaces, *design.items]:
         if ref.product not in used:
             try:
@@ -175,7 +176,8 @@ def _view(bp, fp, geometry: bool) -> DesignView:
         label = {r.id: r.label for r in fp.rooms}
         view.rooms = [RoomFaces(id=rid, label=label[rid],
                                 floor=[[round(x, 3), round(y, 3)] for x, y in shape.exterior.coords[:-1]],
-                                walls=layout.wall_faces(fp, shape, opts), free=layout.free_walls(fp, shape, opts))
+                                walls=layout.wall_faces(fp, shape, opts), free=layout.free_walls(fp, shape, opts),
+                                bare=layout.free_walls(layout.without(fp), shape, opts) if fp.cabinets else [])
                       for rid, shape in layout.room_shapes(fp, opts).items() if shape.geom_type == "Polygon"]
     return view
 
@@ -194,8 +196,8 @@ def put_design(blueprint_id: str, body: Design):
             products.get(ref)
         except KeyError as exc:
             raise HTTPException(status_code=422, detail=f"Unknown product {ref}") from exc
-    furnish.store(bp, body)
-    return _view(bp, fp, geometry=False)
+    moved = furnish.store(bp, body)
+    return _view(bp, fp, geometry=moved)      # with a wardrobe elsewhere, other walls are free
 
 
 class PlaceRequest(BaseModel):

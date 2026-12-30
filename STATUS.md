@@ -79,6 +79,7 @@ python main.py serve --port 8000 --open
 - [x] Glass panels in the style of iOS
 - [x] A plain ring while it works
 - [x] Example house, drag and drop, phone layout
+- [x] Pictures always hang where they can be seen; the plan's own wardrobes can be moved, turned, resized and removed
 
 ### Around it
 - [x] Loader (`main.py`), HTTPS, all page files served locally
@@ -89,7 +90,7 @@ python main.py serve --port 8000 --open
 
 ## How it was checked
 
-- 670 server tests and 5 groups of chat command tests pass.
+- 688 server tests and 16 frontend tests (chat commands, placing on walls) pass.
 - Open questions in the chat were tried with a live Ollama and Qwen3.5 4B on four CPU cores (5 to 25 seconds an answer).
 - Every command in the menu was run in a real browser (Chromium, drawing in software), with the example house and with
   real files: two DXF floors, an IFC model with two storeys, a PDF, an image, product photos, a 3D file.
