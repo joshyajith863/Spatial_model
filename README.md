@@ -565,7 +565,7 @@ pytest                          # server tests
 ```bash
 cd frontend
 npm install
-npm test                        # the chat commands
+npm test                        # the chat commands and hanging pictures
 npm run dev                     # live reload on http://localhost:5173, API from :8000
 npm run build                   # rewrites app/static/ui/, which is committed
 ```

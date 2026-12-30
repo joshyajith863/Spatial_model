@@ -140,6 +140,7 @@ class RoomFaces(BaseModel):
     label: str | None
     floor: list[list[float]]
     walls: list[list[float | None]]
+    free: list[list[float | None]] = []   # where something can hang or stand: not behind a built-in wardrobe
 
 
 class DesignView(BaseModel):
@@ -174,7 +175,7 @@ def _view(bp, fp, geometry: bool) -> DesignView:
         label = {r.id: r.label for r in fp.rooms}
         view.rooms = [RoomFaces(id=rid, label=label[rid],
                                 floor=[[round(x, 3), round(y, 3)] for x, y in shape.exterior.coords[:-1]],
-                                walls=layout.wall_faces(fp, shape, opts))
+                                walls=layout.wall_faces(fp, shape, opts), free=layout.free_walls(fp, shape, opts))
                       for rid, shape in layout.room_shapes(fp, opts).items() if shape.geom_type == "Polygon"]
     return view
 

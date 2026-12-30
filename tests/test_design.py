@@ -9,12 +9,13 @@ import pytest
 import trimesh
 from fastapi.testclient import TestClient
 from PIL import Image
+from shapely.geometry import Polygon
 
 from app.api.blueprints import BLUEPRINTS
 from app.design import layout, links, products
 from app.design.layout import Design, Item
 from app.main import app
-from app.models import NormalizedFloorplan
+from app.models import Cabinet, NormalizedFloorplan
 
 client = TestClient(app)
 
@@ -274,3 +275,68 @@ def test_calibrating_moves_the_furniture_with_the_plan(house):
     assert client.post(f"/api/blueprints/{house}/calibrate", json={"pixels_per_meter": 50}).status_code == 200
     item = client.get(f"/api/design/blueprint/{house}").json()["design"]["items"][0]
     assert (item["x"], item["y"]) == (4, 2)
+
+
+# --- built-in wardrobes and pictures ------------------------------------------------
+
+def with_wardrobe():
+    """A built-in wardrobe along most of the living room's top wall."""
+    fp = plan()
+    fp.cabinets = [Cabinet(polygon=rect(0.1, 3.3, 3.0, 3.9), width_m=2.9, depth_m=0.6)]
+    return fp
+
+
+def test_nothing_is_put_inside_a_built_in_wardrobe():
+    fp = with_wardrobe()
+    wardrobe = Polygon([(0.1, 3.3), (3.0, 3.3), (3.0, 3.9), (0.1, 3.9)])
+    for shape in ("picture", "sofa", "cabinet", "lamp", "table"):
+        product = products.BUILTIN[f"basic-{shape}"]
+        spot = layout.suggest_place(fp, Design(), products.BUILTIN, product, "room_0")
+        assert layout.footprint(spot, product).intersection(wardrobe).area < 1e-6, shape
+
+
+def test_the_free_wall_leaves_out_wardrobes_and_openings():
+    fp = with_wardrobe()
+    free = layout.free_walls(fp, layout.room_shapes(fp)["room_0"])
+    top = [f for f in free if f[1] == f[3] == 3.9]
+    assert len(top) == 1 and sorted((top[0][0], top[0][2])) == [pytest.approx(3.0, abs=0.05), pytest.approx(3.9, abs=0.01)]
+    assert not [f for f in free if f[0] == f[2] == 0.1 and max(f[1], f[3]) > 3.31]    # nor beside it
+    assert any(f[0] == f[2] == pytest.approx(0.1, abs=0.02) and f[4:] == [0, 0.9] for f in free)       # below the window
+
+
+def test_a_picture_nobody_can_see_is_said():
+    fp, known = with_wardrobe(), products.BUILTIN
+    def note(x, y, turn=0, *more):
+        items = [Item(id="p", product="basic-picture", x=x, y=y, z_m=1.2, rotation_deg=turn), *more]
+        return layout.check(fp, Design(items=items), known).get("p", [])
+    assert note(2, 0.13, 180) == []                                           # on the free bottom wall
+    assert note(2, 3.88) == ["is inside a built-in wardrobe"]
+    assert note(2, 0.0, 180) == ["is inside a wall"]
+    tall = Item(id="c", product="basic-cabinet", x=2, y=0.41, rotation_deg=180)
+    assert note(2, 0.13, 180, tall) == ["is hidden behind the Wardrobe"]
+
+
+def test_furniture_standing_in_a_built_in_wardrobe_is_said():
+    notes = layout.check(with_wardrobe(), Design(items=[Item(id="s", product="basic-sofa", x=1.5, y=3.3)]), products.BUILTIN)
+    assert "stands in a built-in wardrobe" in notes["s"]
+
+
+def test_a_picture_pushed_to_the_wall_takes_the_nearest_free_one():
+    fp, picture = with_wardrobe(), products.BUILTIN["basic-picture"]
+    spot = layout.against_wall(fp, Design(), products.BUILTIN, picture, "room_0",
+                               Item(id="p", product="basic-picture", x=1.5, y=3.6, z_m=1.2))
+    assert layout.check(fp, Design(items=[spot]), products.BUILTIN) == {}
+    assert spot.y < 3.0 or spot.x > 3.0
+
+
+def test_the_viewer_is_given_the_free_walls(house):
+    BLUEPRINTS[house]["floorplan"] = with_wardrobe()
+    room = client.get(f"/api/design/blueprint/{house}").json()["rooms"][0]
+    top = lambda faces: max(abs(f[2] - f[0]) for f in faces if f[1] == f[3] == 3.9)  # noqa: E731
+    assert top(room["walls"]) == pytest.approx(3.8) and top(room["free"]) < 1      # wallpaper goes on behind it
+
+
+def test_a_picture_keeps_clear_of_the_door_frame():
+    fp, picture = plan(), products.BUILTIN["basic-picture"]
+    spot = layout.hang(fp, picture, Item(id="p", product=picture.id, x=3.9, y=2.6, z_m=1.2))
+    assert spot.x > 3.8 and spot.y - picture.width_m / 2 >= 2.4 + 0.07

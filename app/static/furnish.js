@@ -7,9 +7,10 @@
 //   levels:      level(), levels(), blueprint(level), origin(level), floorTop(level), wallTop(level)
 //   the roof:    roofMeshes(), planarUVs(mesh, metres), restoreRoof()
 //   buttons:     roof (cycles pitched, flat, off), resetView()
-//   state:       highQuality(), presenting(), shown(object)
+//   state:       highQuality(), presenting(), shown(object), sees(from, to): no wall between
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { hang } from '/static/place.js';
 
 const API = '/api/design';
 const SHAPES = ['table', 'chair', 'sofa', 'bed', 'cabinet', 'rug', 'picture', 'lamp', 'plant', 'box'];
@@ -374,17 +375,24 @@ export function createFurnisher(ctx) {
     const { level, id } = selected;
     change(level, (d) => edit(d.items.find((i) => i.id === id), d));
   }
-  const turn = (deg) => editSelected((i) => { i.rotation_deg = (i.rotation_deg + deg) % 360; });
+  const turn = (deg) => product(current()?.product)?.shape !== 'picture' && editSelected((i) => { i.rotation_deg = (i.rotation_deg + deg) % 360; });
   const remove = () => { const { id } = selected; editSelected((_, d) => { d.items = d.items.filter((i) => i.id !== id); }); selected = null; mark(); render(); };
 
-  // Push a sofa, bed, cabinet or picture flat against the nearest wall face.
+  // Push a sofa, bed or cabinet flat against a wall face that is near. A picture is always on one.
   function snap(plan, item, p) {
+    if (p.shape === 'picture') {
+      const origin = ctx.origin(selected.level), eye = ctx.camera.getWorldPosition(new THREE.Vector3());
+      return hang(plan.rooms, item, p, (s) => {     // its middle, just in front of the wall
+        const at = origin.localToWorld(new THREE.Vector3(s.x + s.nx * 0.05, plan.lift + item.z_m + p.height_m / 2, -(s.y + s.ny * 0.05)));
+        return (eye.x - at.x) * s.nx - (eye.z - at.z) * s.ny > 0 && ctx.sees(eye, at);
+      });
+    }
     let best = null;
-    for (const r of plan.rooms) for (const [x0, y0, x1, y1, z0, z1] of r.walls) {
-      if (z0 > 0 && !(p.shape === 'picture' && item.z_m >= z0)) continue;
+    for (const r of plan.rooms) for (const [x0, y0, x1, y1, z0] of r.free) {
+      if (z0 > 0) continue;
       const len = Math.hypot(x1 - x0, y1 - y0), ux = (x1 - x0) / len, uy = (y1 - y0) / len, nx = uy, ny = -ux;
       const along = (item.x - x0) * ux + (item.y - y0) * uy, off = (item.x - x0) * nx + (item.y - y0) * ny;
-      const reach = p.shape === 'picture' ? 3 : p.depth_m / 2 + SNAP_REACH;
+      const reach = p.depth_m / 2 + SNAP_REACH;
       if (along < 0 || along > len || off < -0.05 || off > reach || (best && off >= best.off)) continue;
       best = { off, x: x0 + ux * along + nx * (p.depth_m / 2 + 0.01), y: y0 + uy * along + ny * (p.depth_m / 2 + 0.01),
                turn: THREE.MathUtils.radToDeg(Math.atan2(nx, -ny)) };

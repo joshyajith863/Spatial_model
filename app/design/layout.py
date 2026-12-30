@@ -19,6 +19,9 @@ from app.mesh.builder import MeshOptions
 from app.models import NormalizedFloorplan
 
 FLAT = {"rug", "picture"}  # nothing collides with these
+IN_FRONT_M = 0.3           # a wardrobe this close to a wall covers it
+FRAME_M = 0.08              # left free beside a door or window, for its frame
+PICTURE_LIFT_M = 1.2
 AT_WALL = {"sofa", "bed", "cabinet", "picture", "lamp", "plant"}
 
 
@@ -160,6 +163,55 @@ def wall_faces(fp: NormalizedFloorplan, shape: Polygon, opts: MeshOptions | None
     return faces
 
 
+def _cabinets(fp: NormalizedFloorplan) -> list[Polygon]:
+    return [_poly(c.polygon) for c in fp.cabinets if len(c.polygon) >= 3]
+
+
+def free_walls(fp: NormalizedFloorplan, shape: Polygon, opts: MeshOptions | None = None) -> list[list]:
+    """The wall faces round a room where something can hang or stand, as `wall_faces`
+    gives them: in one piece as far as they are straight, without what a built-in wardrobe or the frame of a door or window covers."""
+    whole: list[list] = []
+    for face in wall_faces(fp, shape, opts):
+        for i, last in enumerate(whole):
+            if last[4:] == face[4:] and math.dist(last[2:4], face[:2]) < 0.02 \
+                    and _line_of([*last[:2], *face[2:4]]).distance(Point(face[:2])) < 0.015:
+                whole[i] = [*last[:2], *face[2:]]
+                break
+        else:
+            whole.append(face)
+    for i, a in enumerate(whole):                      # the ring starts in the middle of a wall
+        for b in whole[:i]:
+            if a[4:] == b[4:] and math.dist(a[2:4], b[:2]) < 0.02 and _line_of([*a[:2], *b[2:4]]).distance(Point(b[:2])) < 0.015:
+                b[:2], a[4] = a[:2], -1.0
+                break
+    whole = [f for f in whole if f[4] >= 0]
+    opts = opts or MeshOptions()
+    covered = [c.buffer(0.02, join_style=2) for c in _cabinets(fp)]
+    frames = [_strip(o, _half(fp, o, opts), 0.03).buffer(FRAME_M, join_style=2) for o in fp.openings]
+    out = []
+    for x0, y0, x1, y1, z0, z1 in whole:
+        edge = _line_of([x0, y0, x1, y1])
+        ux, uy = (x1 - x0) / edge.length, (y1 - y0) / edge.length
+        front = Polygon([(x0, y0), (x1, y1), (x1 + uy * IN_FRONT_M, y1 - ux * IN_FRONT_M), (x0 + uy * IN_FRONT_M, y0 - ux * IN_FRONT_M)])
+        taken = []
+        for c in covered + (frames if z0 == 0 and z1 is None else []):
+            hit = front.intersection(c)
+            if hit.area > 1e-4:
+                along = [(x - x0) * ux + (y - y0) * uy for x, y in hit.convex_hull.exterior.coords]
+                taken.append((min(along), max(along)))
+        at = 0.0
+        for s, t in [*sorted(taken), (edge.length, edge.length)]:
+            if s - at > 0.05:
+                p, q = edge.interpolate(at), edge.interpolate(s)
+                out.append([*(round(v, 3) for v in (p.x, p.y, q.x, q.y)), z0, z1])
+            at = max(at, t)
+    return out
+
+
+def _line_of(face) -> LineString:
+    return LineString([face[:2], face[2:4]])
+
+
 def footprint(item: Item, product: Product) -> Polygon:
     rect = box(-product.width_m / 2, -product.depth_m / 2, product.width_m / 2, product.depth_m / 2)
     return affinity.translate(affinity.rotate(rect, item.rotation_deg, origin=(0, 0)), item.x, item.y)
@@ -175,14 +227,17 @@ def check(fp: NormalizedFloorplan, design: Design, products: dict[str, Product])
     walls = walls.difference(unary_union([_strip(d, 0.3) for d in doors])) if doors else walls
     placed = [(i, products[i.product], footprint(i, products[i.product]))
               for i in design.items if i.product in products]
+    built_in = unary_union(_cabinets(fp))
+    notes = {i.id: said for i, p, f in placed if p.shape == "picture" and (said := _hidden(fp, i, p, f, placed, built_in, opts))}
     placed = [(i, p, f) for i, p, f in placed if p.shape not in FLAT]
-    notes: dict[str, list[str]] = {}
     for n, (item, product, shape) in enumerate(placed):
         said = []
         if shape.intersection(walls).area > 0.005:
             said.append("goes through a wall")
         if any(shape.intersects(_strip(d, 0.45)) for d in doors):
             said.append("blocks a door")
+        if shape.intersection(built_in).area > 0.03 * shape.area:
+            said.append("stands in a built-in wardrobe")
         for other, op, os in placed[:n] + placed[n + 1:]:
             tuck = {product.shape, op.shape} == {"chair", "table"}
             overlap = shape.intersection(os).area / max(min(shape.area, os.area), 1e-6)
@@ -193,13 +248,27 @@ def check(fp: NormalizedFloorplan, design: Design, products: dict[str, Product])
     return notes
 
 
-def against_wall(fp: NormalizedFloorplan, design: Design, products: dict[str, Product],
-                 product: Product, room_id: str, item: Item) -> Item:
-    """The same piece with its back to the nearest wall of the room it is in."""
+def _hidden(fp, item: Item, product: Product, shape: Polygon, placed, built_in, opts: MeshOptions) -> list[str]:
+    """Why nobody sees this picture."""
+    if shape.intersection(built_in).area > 0.1 * shape.area:
+        return ["is inside a built-in wardrobe"]
+    if shape.intersection(unary_union(_walls(fp, opts))).area > 0.3 * shape.area:
+        return ["is inside a wall"]
+    turn = math.radians(item.rotation_deg)
+    view = unary_union([shape, affinity.translate(shape, math.sin(turn) * IN_FRONT_M, -math.cos(turn) * IN_FRONT_M)]).convex_hull
+    middle = item.z_m + product.height_m / 2
+    return [f"is hidden behind the {p.name}" for i, p, f in placed
+            if p.shape not in FLAT and i.z_m < middle < i.z_m + p.height_m and view.intersection(f).area > 0.3 * view.area][:1]
+
+
+def _on_wall(faces: list[list], product: Product, item: Item) -> Item | None:
+    """The piece moved the least to have its back on one of the faces, whole if a face is wide
+    enough. (`place.js` does the same while a picture is dragged.)"""
     best = None
-    for x0, y0, x1, y1, z0, _ in wall_faces(fp, room_shapes(fp)[room_id]):
+    picture = product.shape == "picture"
+    for x0, y0, x1, y1, z0, z1 in faces:
         length = math.dist((x0, y0), (x1, y1))
-        if z0 > 0 or length < 0.2:
+        if (item.z_m < z0 or (z1 is not None and item.z_m + product.height_m > z1)) if picture else (z0 > 0 or length < 0.2):
             continue
         ux, uy = (x1 - x0) / length, (y1 - y0) / length
         along = (item.x - x0) * ux + (item.y - y0) * uy
@@ -207,12 +276,24 @@ def against_wall(fp: NormalizedFloorplan, design: Design, products: dict[str, Pr
         along = min(max(along, half), length - half)
         back = product.depth_m / 2 + 0.01
         x, y = x0 + ux * along + uy * back, y0 + uy * along - ux * back
-        far = math.dist((x, y), (item.x, item.y))
-        if best is None or far < best[0]:
-            best = (far, x, y, math.degrees(math.atan2(uy, ux)))
+        rank = (max(product.width_m - length, 0) if picture else 0, math.dist((x, y), (item.x, item.y)))
+        if best is None or rank < best[0]:
+            best = (rank, x, y, math.degrees(math.atan2(uy, ux)))
     if best is None:
-        return item
+        return None
     return item.model_copy(update={"x": round(best[1], 3), "y": round(best[2], 3), "rotation_deg": round(best[3], 1)})
+
+
+def hang(fp: NormalizedFloorplan, product: Product, item: Item) -> Item:
+    """The picture on the nearest free bit of wall in the house."""
+    faces = [f for shape in room_shapes(fp).values() if shape.geom_type == "Polygon" for f in free_walls(fp, shape)]
+    return _on_wall(faces, product, item) or item
+
+
+def against_wall(fp: NormalizedFloorplan, design: Design, products: dict[str, Product],
+                 product: Product, room_id: str, item: Item) -> Item:
+    """The same piece with its back to the nearest wall of the room it is in."""
+    return _on_wall(free_walls(fp, room_shapes(fp)[room_id]), product, item) or item
 
 
 def suggest_place(fp: NormalizedFloorplan, design: Design, products: dict[str, Product],
@@ -221,10 +302,10 @@ def suggest_place(fp: NormalizedFloorplan, design: Design, products: dict[str, P
     stand there, else in the open. Falls back to the middle of the room."""
     shape = room_shapes(fp)[room_id]
     middle = shape.representative_point() if not shape.contains(shape.centroid) else shape.centroid
-    lift = 1.2 if product.shape == "picture" else 0.0
+    lift = PICTURE_LIFT_M if product.shape == "picture" else 0.0
     spots: list[tuple[float, float, float]] = []
     if product.shape in AT_WALL:
-        faces = sorted((f for f in wall_faces(fp, shape) if f[4] == 0 and f[5] is None),
+        faces = sorted((f for f in free_walls(fp, shape) if f[4] == 0 and f[5] is None),
                        key=lambda f: -math.dist(f[:2], f[2:4]))
         for x0, y0, x1, y1, *_ in faces:
             length = math.dist((x0, y0), (x1, y1))
@@ -269,4 +350,5 @@ def suggest_place(fp: NormalizedFloorplan, design: Design, products: dict[str, P
                     and footprint(i, known[i.product]).intersects(footprint(item, product))
                     for i in design.items if i.product in known)):
             return item
-    return Item(id="new", product=product.id, x=round(middle.x, 3), y=round(middle.y, 3), z_m=lift)
+    item = Item(id="new", product=product.id, x=round(middle.x, 3), y=round(middle.y, 3), z_m=lift)
+    return hang(fp, product, item) if product.shape == "picture" else item

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test src/commands.test.mjs"
+    "test": "node --test src/commands.test.mjs src/place.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.1",

@@ -314,7 +314,13 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
             step = _metres(m["n"], m["u"]) if m["n"] else 0.5
             dx, dy = {"left": (-1, 0), "right": (1, 0), "up": (0, 1), "down": (0, -1)}[m["dir"]]
             for i in hits:
+                was = (i.x, i.y)
                 i.x, i.y = round(i.x + dx * step, 3), round(i.y + dy * step, 3)
+                if used[i.product].shape == "picture":            # it goes along the wall, or on to the next one
+                    spot = layout.hang(ctx.fp, used[i.product], i)
+                    i.x, i.y, i.rotation_deg = spot.x, spot.y, spot.rotation_deg
+                    if len(hits) == 1 and layout.math.dist(was, (i.x, i.y)) < 0.02:
+                        return Done(f"There is no free wall further {m['dir']} for it. Drag it, or say: move it to another room.", picked=i.id)
             store(bp, design)
             return Done(f"Moved {step:g} m {m['dir']}.{_warn(ctx, design, [i.id for i in hits])}", _redraw(hits[-1].id),
                         picked=hits[-1].id)
@@ -334,6 +340,9 @@ def _read(t: str, ctx, bp: dict, picked: str | None) -> Done | None:  # noqa: C9
     if m := TURN.match(t):
         hits = _items(design, m["what"], picked, used)
         if hits:
+            hits = [i for i in hits if used[i.product].shape != "picture"]
+            if not hits:
+                return Done("A picture hangs flat on its wall. To put it on another one, drag it or say: move it left 1 m.")
             way = m["dir"] or ""
             deg = float(m["deg"] or (180 if way == "around" else 90)) * (-1 if way in ("right", "clockwise") else 1)
             for i in hits:

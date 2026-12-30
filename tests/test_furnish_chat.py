@@ -193,3 +193,13 @@ def test_the_bedroom_in_a_house_with_two(plan):
     assert "(room 5)" in ask(plan, "put a bed in the bedroom")["reply"]       # the empty one
     assert "(room 3)" in ask(plan, "put a chair in room 3")["reply"]
     assert "garage" in ask(plan, "put a chair in the garage")["reply"] and len(items(plan)) == 3
+
+
+def test_a_picture_moved_in_words_stays_on_a_free_wall(plan):
+    ask(plan, "put a picture in the living room")
+    for way in ("left", "up", "right", "down", "left", "left"):
+        r = ask(plan, f"move the picture {way} 90 cm")
+        assert "Careful" not in r["reply"], r["reply"]
+    before = items(plan)[0]
+    assert "flat on its wall" in ask(plan, "turn the picture")["reply"]
+    assert items(plan)[0] == before

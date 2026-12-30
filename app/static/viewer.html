@@ -1708,6 +1708,11 @@
       }),
       embed: EMBED, tellApp, look: (p, front) => { if (!presenting()) lookInto(p, 4.2, front); }, roof: btnRoof, resetView: () => document.getElementById('btnReset').click(),
       planarUVs, restoreRoof: applyLook, highQuality, presenting, shown,
+      sees: (from, to) => {
+        const way = to.clone().sub(from), far = way.length();
+        return !new THREE.Raycaster(from, way.normalize(), 0, far).intersectObject(model, true)
+          .some((h) => shown(h.object) && !/glass$/.test(h.object.name || ''));
+      },
     });
 
     if (new URLSearchParams(location.search).get('debug') === '1') {
